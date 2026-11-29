@@ -53,3 +53,19 @@ CHANGELOG says so under "Security".
 
 The lowest supported Python rises only when that Python reaches end of life, in a minor version,
 announced under "Removed".
+
+## When a release ships
+
+A release ships what reached `main`, at one of two paces:
+
+- **As soon as the fix is ready:** a vulnerability in a published version (through a private
+  advisory, see [SECURITY.md](../SECURITY.md)), and a release that broke installs or brought a
+  regression.
+- **On a four-week cycle:** other fixes and changes wait under `[Unreleased]` in the
+  [changelog](../CHANGELOG.md) and ship together, no more than four weeks after the oldest of them
+  reached `main`. A minor release with new features can ship when its spec is done, and takes
+  everything that was waiting with it.
+
+MailVigil has no runtime dependencies, so a dependency update never makes a release on its own.
+Changes to development dependencies, CI or documentation alone do not make a release either; they
+ship with the next one.
