@@ -13,6 +13,7 @@ from __future__ import annotations
 import io
 import struct
 import zipfile
+import zlib
 from collections.abc import Callable, Mapping
 from pathlib import Path
 
@@ -29,6 +30,7 @@ _XML = b"<feedback><a>x</a></feedback>"
 
 # Signature of a zip central directory entry, and where its fields start (APPNOTE 4.3.12).
 _CENTRAL_SIGNATURE = b"PK\x01\x02"
+_VERSION_OFFSET = 6
 _FLAGS_OFFSET = 8
 _METHOD_OFFSET = 10
 _SIZE_OFFSET = 24
@@ -53,6 +55,26 @@ def _write(directory: Path, name: str, content: bytes) -> Path:
     path = directory / name
     path.write_bytes(content)
     return path
+
+
+def _claim_size(path: Path, size: int, monkeypatch: pytest.MonkeyPatch) -> None:
+    """
+    Make ``stat`` report another size, as for a file that grows after it is looked at.
+
+    Args:
+        path (Path): The file, which must exist.
+        size (int): The size to claim.
+        monkeypatch (pytest.MonkeyPatch): The fixture that undoes the patch.
+    """
+    mode = path.stat().st_mode
+
+    class _Stat:
+        """A stat result with the mode of the file and the size claimed."""
+
+        st_mode = mode
+        st_size = size
+
+    monkeypatch.setattr(Path, "stat", lambda self, **_: _Stat())
 
 
 def _patch_central_entry(archive: bytes, offset: int, fmt: str, value: int) -> bytes:
@@ -126,10 +148,14 @@ def test_zip_ignores_directories_and_members_that_are_not_xml(
     assert read_xml(_write(tmp_path, "r.zip", archive)) == _XML
 
 
-def test_zip_member_name_is_never_used_as_a_path(tmp_path: Path, make_zip: _MakeZip) -> None:
+def test_zip_member_name_is_never_used_as_a_path(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, make_zip: _MakeZip
+) -> None:
     """A member named ``../../escape.xml`` is read in memory; nothing is extracted anywhere."""
     inbox = tmp_path / "inbox"
     inbox.mkdir()
+    # An extraction goes to the current folder, so that folder has to be one the test looks at.
+    monkeypatch.chdir(inbox)
     archive = _write(inbox, "r.zip", make_zip({"../../escape.xml": _XML}))
 
     assert read_xml(archive) == _XML
@@ -148,14 +174,25 @@ def test_unknown_suffix_is_refused_without_opening_the_file(tmp_path: Path) -> N
         read_xml(tmp_path / "missing.txt")
 
     assert caught.value.reason is Reason.UNSUPPORTED_EXTENSION
+    assert caught.value.detail == "suffix .txt"
+
+
+def test_a_name_without_a_suffix_is_refused_and_the_detail_says_so(tmp_path: Path) -> None:
+    """A file called ``report`` is none of the three forms."""
+    with pytest.raises(ReportRefused) as caught:
+        read_xml(_write(tmp_path, "report", _XML))
+
+    assert caught.value.reason is Reason.UNSUPPORTED_EXTENSION
+    assert caught.value.detail == "suffix (none)"
 
 
 def test_missing_file_is_unreadable(tmp_path: Path) -> None:
-    """A path that does not exist is ``UNREADABLE``."""
+    """A path that does not exist is ``UNREADABLE``; the detail does not repeat the path."""
     with pytest.raises(ReportRefused) as caught:
         read_xml(tmp_path / "missing.xml")
 
     assert caught.value.reason is Reason.UNREADABLE
+    assert caught.value.detail == "FileNotFoundError"
 
 
 def test_directory_is_unreadable(tmp_path: Path) -> None:
@@ -167,6 +204,9 @@ def test_directory_is_unreadable(tmp_path: Path) -> None:
         read_xml(folder)
 
     assert caught.value.reason is Reason.UNREADABLE
+    # Opening a folder fails too, with the same reason; a pipe would block instead. Only the detail
+    # tells that the type was looked at first.
+    assert caught.value.detail == "not a regular file"
 
 
 def test_zip_without_an_xml_member_is_refused(tmp_path: Path, make_zip: _MakeZip) -> None:
@@ -187,34 +227,50 @@ def test_zip_with_two_xml_members_is_refused(tmp_path: Path, make_zip: _MakeZip)
         read_xml(archive)
 
     assert caught.value.reason is Reason.MULTIPLE_XML_MEMBERS
+    # The count only: a member name is content of the file.
+    assert caught.value.detail == "the zip holds 2 files"
 
 
 @pytest.mark.parametrize(
-    ("name", "content"),
+    ("name", "content", "detail"),
     [
-        ("r.zip", b"this is not a zip"),
-        ("r.zip", b""),
-        ("r.gz", b"this is not gzip"),
-        ("r.gz", b"\x1f\x8b\x08\x00garbage that is not a deflate stream"),
+        ("r.zip", b"this is not a zip", "BadZipFile"),
+        ("r.zip", b"", "BadZipFile"),
+        ("r.gz", b"this is not gzip", "error"),
+        ("r.gz", b"\x1f\x8b\x08\x00garbage that is not a deflate stream", "error"),
     ],
     ids=["zip-text", "zip-empty", "gzip-text", "gzip-bad-stream"],
 )
-def test_corrupt_archive_is_refused(tmp_path: Path, name: str, content: bytes) -> None:
-    """A file that is not the archive its suffix claims is ``NOT_AN_ARCHIVE``."""
+def test_corrupt_archive_is_refused(tmp_path: Path, name: str, content: bytes, detail: str) -> None:
+    """
+    A file that is not the archive its suffix claims is ``NOT_AN_ARCHIVE``.
+
+    The detail is the name of the error (``zlib.error`` is called ``error``), never its message.
+    """
     with pytest.raises(ReportRefused) as caught:
         read_xml(_write(tmp_path, name, content))
+
+    assert caught.value.reason is Reason.NOT_AN_ARCHIVE
+    assert caught.value.detail == detail
+
+
+def test_a_zlib_stream_is_not_a_gzip_file(tmp_path: Path) -> None:
+    """The same compressed data in the other framing is refused, not guessed at."""
+    with pytest.raises(ReportRefused) as caught:
+        read_xml(_write(tmp_path, "r.gz", zlib.compress(_XML)))
 
     assert caught.value.reason is Reason.NOT_AN_ARCHIVE
 
 
 def test_truncated_gzip_is_refused(tmp_path: Path, make_gzip: _MakeGzip) -> None:
-    """A gzip cut short ends before its trailer: ``EOFError`` in the standard library."""
+    """A gzip cut short ends before its trailer."""
     truncated = make_gzip(_XML * 100)[:-12]
 
     with pytest.raises(ReportRefused) as caught:
         read_xml(_write(tmp_path, "r.gz", truncated))
 
     assert caught.value.reason is Reason.NOT_AN_ARCHIVE
+    assert caught.value.detail == "a gzip member is cut short"
 
 
 def test_a_zip_damaged_near_its_start_is_refused_when_read_from_memory(
@@ -227,6 +283,7 @@ def test_a_zip_damaged_near_its_start_is_refused_when_read_from_memory(
         read_xml_bytes(damaged, "zip")
 
     assert caught.value.reason is Reason.NOT_AN_ARCHIVE
+    assert caught.value.detail == "ValueError"
 
 
 def test_encrypted_zip_member_is_refused(tmp_path: Path, make_zip: _MakeZip) -> None:
@@ -237,16 +294,36 @@ def test_encrypted_zip_member_is_refused(tmp_path: Path, make_zip: _MakeZip) -> 
         read_xml(_write(tmp_path, "r.zip", archive))
 
     assert caught.value.reason is Reason.NOT_AN_ARCHIVE
+    assert caught.value.detail == "RuntimeError"
 
 
 def test_unsupported_zip_compression_is_refused(tmp_path: Path, make_zip: _MakeZip) -> None:
-    """A compression method the standard library lacks is ``NotImplementedError`` inside."""
+    """A method the standard library lacks is refused by the list of methods, before it is tried."""
     archive = _patch_central_entry(make_zip({"r.xml": _XML}), _METHOD_OFFSET, "<H", 99)
 
     with pytest.raises(ReportRefused) as caught:
         read_xml(_write(tmp_path, "r.zip", archive))
 
     assert caught.value.reason is Reason.NOT_AN_ARCHIVE
+    assert caught.value.detail == "compression method 99"
+
+
+@pytest.mark.parametrize(
+    ("offset", "value"),
+    [(_VERSION_OFFSET, 99), (_FLAGS_OFFSET, 0x20)],
+    ids=["version-of-the-future", "patched-data"],
+)
+def test_a_zip_feature_the_library_lacks_is_refused(
+    tmp_path: Path, make_zip: _MakeZip, offset: int, value: int
+) -> None:
+    """With an accepted method, what ``zipfile`` does not implement is ``NotImplementedError``."""
+    archive = _patch_central_entry(make_zip({"r.xml": _XML}), offset, "<H", value)
+
+    with pytest.raises(ReportRefused) as caught:
+        read_xml(_write(tmp_path, "r.zip", archive))
+
+    assert caught.value.reason is Reason.NOT_AN_ARCHIVE
+    assert caught.value.detail == "NotImplementedError"
 
 
 def _zip_compressed_with(method: int) -> bytes:
@@ -310,6 +387,7 @@ def test_a_decompressor_error_in_memory_is_a_refusal(monkeypatch: pytest.MonkeyP
         read_xml_bytes(b"data", "zip")
 
     assert caught.value.reason is Reason.NOT_AN_ARCHIVE
+    assert caught.value.detail == "OSError"
 
 
 # ---------------------------------------------------------------------------
@@ -317,12 +395,52 @@ def test_a_decompressor_error_in_memory_is_a_refusal(monkeypatch: pytest.MonkeyP
 # ---------------------------------------------------------------------------
 
 
-def test_file_over_the_cap_on_disk_is_refused_before_it_is_read(tmp_path: Path) -> None:
+def test_the_caps_are_the_values_of_the_design() -> None:
+    """The tests import the constants, so the values themselves are pinned here."""
+    assert (MAX_BYTES, reader.MAX_GZIP_MEMBERS) == (5 * 1024 * 1024, 8)
+
+
+def test_file_over_the_cap_on_disk_is_refused_before_it_is_read(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
     """The size on disk is checked with ``stat``; a plain ``.xml`` over the cap never opens."""
+    big = _write(tmp_path, "big.xml", b"\0" * (MAX_BYTES + 1))
+    small = _write(tmp_path, "small.xml", _XML)
+    opened: list[Path] = []
+    original = Path.open
+
+    def spy(self: Path, *args: object, **kwargs: object) -> object:
+        """Remember the file and open it as usual."""
+        opened.append(self)
+        return original(self, *args, **kwargs)  # type: ignore[call-overload]
+
+    monkeypatch.setattr(Path, "open", spy)
+
     with pytest.raises(ReportRefused) as caught:
-        read_xml(_write(tmp_path, "big.xml", b"\0" * (MAX_BYTES + 1)))
+        read_xml(big)
 
     assert caught.value.reason is Reason.FILE_TOO_LARGE
+    assert caught.value.detail == f"{MAX_BYTES + 1} bytes on disk"
+    assert opened == []
+    # The spy does see the files this module opens.
+    read_xml(small)
+    assert opened == [small]
+
+
+@pytest.mark.parametrize("name", ["grows.xml", "grows.gz"])
+def test_a_file_that_grows_after_the_stat_is_still_refused(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, name: str
+) -> None:
+    """The read is bounded on its own, so a size that was small when looked at changes nothing."""
+    monkeypatch.setattr(reader, "MAX_BYTES", 100)
+    # Zero bytes: were the read of the gzip not bounded, they would pass for padding.
+    path = _write(tmp_path, name, b"\0" * 101)
+    _claim_size(path, 10, monkeypatch)
+
+    with pytest.raises(ReportRefused) as caught:
+        read_xml(path)
+
+    assert caught.value.reason is Reason.DECOMPRESSED_TOO_LARGE
 
 
 def test_gzip_bomb_is_refused(tmp_path: Path, make_gzip: _MakeGzip) -> None:
@@ -357,6 +475,15 @@ def test_zip_header_declaring_a_smaller_size_is_refused(tmp_path: Path, make_zip
     assert caught.value.reason is Reason.NOT_AN_ARCHIVE
 
 
+def test_zip_header_declaring_a_larger_size_is_not_believed(
+    tmp_path: Path, make_zip: _MakeZip
+) -> None:
+    """The cap never consults a declared size: a small member that claims to be huge is read."""
+    archive = _patch_central_entry(make_zip({"r.xml": _XML}), _SIZE_OFFSET, "<I", MAX_BYTES + 1)
+
+    assert read_xml(_write(tmp_path, "r.zip", archive)) == _XML
+
+
 def test_zip_bomb_is_refused_whatever_its_header_declares(
     tmp_path: Path, make_zip: _MakeZip
 ) -> None:
@@ -373,7 +500,8 @@ def test_zip_bomb_is_refused_whatever_its_header_declares(
     with pytest.raises(ReportRefused) as caught:
         read_xml(_write(tmp_path, "bomb.zip", archive))
 
-    assert caught.value.reason in {Reason.DECOMPRESSED_TOO_LARGE, Reason.NOT_AN_ARCHIVE}
+    assert caught.value.reason is Reason.NOT_AN_ARCHIVE
+    assert caught.value.detail == "BadZipFile"
 
 
 def test_read_capped_refuses_a_stream_over_the_cap() -> None:
@@ -429,7 +557,11 @@ class _ShortReadStream:
     Attributes:
         content (memoryview): The whole stream.
         position (int): How many bytes have been handed out.
+        asked (list[int]): The size of each read, in order.
     """
+
+    # A divisor of ``MAX_BYTES``, so one of the reads ends exactly at the cap.
+    CHUNK = 1024
 
     def __init__(self, content: bytes) -> None:
         """
@@ -441,18 +573,20 @@ class _ShortReadStream:
         # A view and a position: slicing the bytes again on every read copies the rest each time.
         self.content = memoryview(content)
         self.position = 0
+        self.asked: list[int] = []
 
     def read(self, size: int, /) -> bytes:
         """
-        Hand out at most 1,000 bytes, whatever was asked.
+        Hand out at most ``CHUNK`` bytes, whatever was asked.
 
         Args:
             size (int): How many bytes the caller asks for.
 
         Returns:
-            bytes: Up to ``min(size, 1000)`` bytes; empty at the end.
+            bytes: Up to ``min(size, CHUNK)`` bytes; empty at the end.
         """
-        end = self.position + min(size, 1000)
+        self.asked.append(size)
+        end = self.position + min(size, self.CHUNK)
         chunk = bytes(self.content[self.position : end])
         self.position = end
         return chunk
@@ -466,11 +600,19 @@ def test_read_capped_keeps_reading_after_a_short_read() -> None:
 
 
 def test_read_capped_refuses_over_the_cap_after_short_reads() -> None:
-    """Short reads cannot be used to slip past the cap."""
+    """
+    Short reads cannot be used to slip past the cap, not even by landing exactly on it.
+
+    Each read asks for the room left and one byte more, so what is held never passes that.
+    """
+    stream = _ShortReadStream(b"\0" * (MAX_BYTES + 1))
+
     with pytest.raises(ReportRefused) as caught:
-        _read_capped(_ShortReadStream(b"\0" * (MAX_BYTES + 1)))
+        _read_capped(stream)
 
     assert caught.value.reason is Reason.DECOMPRESSED_TOO_LARGE
+    reads = MAX_BYTES // _ShortReadStream.CHUNK + 1
+    assert stream.asked == [MAX_BYTES + 1 - n * _ShortReadStream.CHUNK for n in range(reads)]
 
 
 def test_content_of_exactly_the_cap_is_accepted(tmp_path: Path, make_gzip: _MakeGzip) -> None:
@@ -482,11 +624,11 @@ def test_content_of_exactly_the_cap_is_accepted(tmp_path: Path, make_gzip: _Make
 
 
 def test_refusal_detail_does_not_echo_the_content(tmp_path: Path, make_gzip: _MakeGzip) -> None:
-    """The detail says what happened, never what the file held."""
+    """The detail says what happened, never what the file held: it is exactly this text."""
     with pytest.raises(ReportRefused) as caught:
         read_xml(_write(tmp_path, "r.gz", make_gzip(b"secret-token " * (MAX_BYTES // 10))))
 
-    assert "secret-token" not in caught.value.detail
+    assert caught.value.detail == f"more than {MAX_BYTES} bytes"
 
 
 # ---------------------------------------------------------------------------
@@ -532,6 +674,12 @@ def test_bytes_over_the_cap_are_refused_before_an_archive_is_opened(kind: Kind) 
         read_xml_bytes(b"\0" * (MAX_BYTES + 1), kind)
 
     assert caught.value.reason is Reason.FILE_TOO_LARGE
+    assert caught.value.detail == f"{MAX_BYTES + 1} bytes"
+
+
+def test_bytes_of_exactly_the_cap_are_read() -> None:
+    """The cap is inclusive in memory too."""
+    assert read_xml_bytes(b" " * MAX_BYTES, "xml") == b" " * MAX_BYTES
 
 
 def test_a_gzip_bomb_in_memory_is_refused(make_gzip: _MakeGzip) -> None:
@@ -550,14 +698,14 @@ def test_a_zip_bomb_in_memory_is_refused_whatever_its_header_declares(make_zip: 
     plain = make_zip({"bomb.xml": b"\0" * (MAX_BYTES + 1)})
     lying = _patch_central_entry(plain, _SIZE_OFFSET, "<I", 10)
 
-    for archive in (plain, lying):
-        with pytest.raises(ReportRefused) as caught:
-            read_xml_bytes(archive, "zip")
-
-        assert caught.value.reason in {Reason.DECOMPRESSED_TOO_LARGE, Reason.NOT_AN_ARCHIVE}
-    with pytest.raises(ReportRefused) as exact:
+    with pytest.raises(ReportRefused) as honest:
         read_xml_bytes(plain, "zip")
-    assert exact.value.reason is Reason.DECOMPRESSED_TOO_LARGE
+    with pytest.raises(ReportRefused) as understated:
+        read_xml_bytes(lying, "zip")
+
+    assert honest.value.reason is Reason.DECOMPRESSED_TOO_LARGE
+    # ``zipfile`` stops at the declared size, and the content then fails its CRC.
+    assert understated.value.reason is Reason.NOT_AN_ARCHIVE
 
 
 @pytest.mark.parametrize(
@@ -643,6 +791,43 @@ def test_gzip_members_past_the_cap_are_refused(tmp_path: Path, make_gzip: _MakeG
         read_xml(_write(tmp_path, "r.gz", content))
 
     assert caught.value.reason is Reason.NOT_AN_ARCHIVE
+    assert caught.value.detail == f"more than {reader.MAX_GZIP_MEMBERS} gzip members"
+
+
+def test_each_gzip_member_is_given_only_the_room_left(
+    make_gzip: _MakeGzip, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """
+    The decompressor itself is bounded, so a bomb is never inflated whole and then refused.
+
+    The bound is the room left by the members before and one byte more, not the cap again.
+    """
+    asked: list[int] = []
+    original = zlib.decompressobj
+
+    class _Spy:
+        """A decompressor that records the most bytes each call may give back."""
+
+        def __init__(self, wbits: int) -> None:
+            self._member = original(wbits=wbits)
+
+        def decompress(self, data: bytes, max_length: int = 0) -> bytes:
+            """Remember the bound and decompress as usual."""
+            asked.append(max_length)
+            return self._member.decompress(data, max_length)
+
+        @property
+        def eof(self) -> bool:
+            return self._member.eof
+
+        @property
+        def unused_data(self) -> bytes:
+            return self._member.unused_data
+
+    monkeypatch.setattr(reader.zlib, "decompressobj", _Spy)
+
+    assert read_xml_bytes(make_gzip(_XML) + make_gzip(b"rest"), "gz") == _XML + b"rest"
+    assert asked == [MAX_BYTES + 1, MAX_BYTES + 1 - len(_XML)]
 
 
 def test_gzip_members_past_the_cap_are_refused_in_memory(make_gzip: _MakeGzip) -> None:

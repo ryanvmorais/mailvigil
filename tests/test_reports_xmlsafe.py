@@ -78,8 +78,8 @@ def test_refusal_detail_does_not_echo_the_document() -> None:
     with pytest.raises(ReportRefused) as caught:
         parse_xml(_EXTERNAL_ENTITY.encode())
 
-    assert "mailvigil-test" not in caught.value.detail
-    assert "file:" not in caught.value.detail
+    # The exact text leaves no room for a name, a path or a value of the document.
+    assert caught.value.detail == "DOCTYPE declaration"
 
 
 # ---------------------------------------------------------------------------
@@ -130,17 +130,32 @@ def test_malformed_xml_is_refused_with_the_position(document: bytes) -> None:
     assert re.fullmatch(r"line \d+, column \d+", caught.value.detail)
 
 
+def test_the_position_is_the_line_and_then_the_column() -> None:
+    """The broken tag is on line 3, after two spaces: the two numbers cannot be swapped."""
+    with pytest.raises(ReportRefused) as caught:
+        parse_xml(b"<feedback>\n<a/>\n  </wrong>")
+
+    assert caught.value.detail == "line 3, column 4"
+
+
 @pytest.mark.parametrize(
-    "encoding", ["x-mailvigil-no-such-codec", "shift_jis"], ids=["unknown", "multibyte"]
+    ("encoding", "detail"),
+    [("x-mailvigil-no-such-codec", "LookupError"), ("shift_jis", "ValueError")],
+    ids=["unknown", "multibyte"],
 )
-def test_an_encoding_the_parser_cannot_use_is_refused(encoding: str) -> None:
-    """Expat hands such an encoding to a hook that raises outside ``ExpatError``."""
+def test_an_encoding_the_parser_cannot_use_is_refused(encoding: str, detail: str) -> None:
+    """
+    Expat hands such an encoding to a hook that raises outside ``ExpatError``.
+
+    The detail is the name of the error: its message would repeat the encoding the document chose.
+    """
     document = f'<?xml version="1.0" encoding="{encoding}"?><feedback/>'.encode("ascii")
 
     with pytest.raises(ReportRefused) as caught:
         parse_xml(document)
 
     assert caught.value.reason is Reason.MALFORMED_XML
+    assert caught.value.detail == detail
 
 
 # ---------------------------------------------------------------------------
@@ -184,9 +199,24 @@ def test_extension_element_in_a_foreign_namespace_is_set_apart() -> None:
     assert root.find("extra") is not None
 
 
+def test_attributes_are_kept_and_their_names_translated_like_elements() -> None:
+    """An attribute in the dmarc-2.0 namespace loses it; one in another namespace keeps the URI."""
+    document = (
+        f'<feedback xmlns:d="{_NAMESPACE_9990}" xmlns:x="urn:example:ext"'
+        ' d:a="1" x:b="2" c="3"/>'
+    ).encode()
+
+    assert parse_xml(document).attrib == {"a": "1", "{urn:example:ext}b": "2", "c": "3"}
+
+
 # ---------------------------------------------------------------------------
 # A document built to be expensive for its size (RF-03b, ADR-8)
 # ---------------------------------------------------------------------------
+
+
+def test_the_limits_are_the_values_of_the_design() -> None:
+    """Changing a limit is a decision for the spec, and the tests below import the constants."""
+    assert (MAX_DEPTH, MAX_ELEMENTS) == (32, 500_000)
 
 
 def _nested(depth: int) -> bytes:
@@ -228,7 +258,7 @@ def test_a_document_one_level_over_the_depth_limit_is_refused() -> None:
         parse_xml(_nested(MAX_DEPTH + 1))
 
     assert caught.value.reason is Reason.XML_TOO_COMPLEX
-    assert str(MAX_DEPTH) in caught.value.detail
+    assert caught.value.detail == f"deeper than {MAX_DEPTH} levels"
 
 
 def test_depth_is_the_nesting_and_not_the_total_of_the_siblings() -> None:
@@ -261,15 +291,8 @@ def test_a_document_one_element_over_the_limit_is_refused() -> None:
         parse_xml(_flat(MAX_ELEMENTS + 1))
 
     assert caught.value.reason is Reason.XML_TOO_COMPLEX
-    assert str(MAX_ELEMENTS) in caught.value.detail
-
-
-def test_the_complexity_detail_does_not_echo_the_document() -> None:
-    """The detail names the limit only, never a name from the document."""
-    with pytest.raises(ReportRefused) as caught:
-        parse_xml(_nested(MAX_DEPTH + 1).replace(b"a", b"secret_tag"))
-
-    assert "secret_tag" not in caught.value.detail
+    # The exact text: the limit only, never a name from the document.
+    assert caught.value.detail == f"more than {MAX_ELEMENTS} elements and attributes"
 
 
 # ---------------------------------------------------------------------------

@@ -9,6 +9,7 @@ permission error cannot be built the same way on every platform.
 
 from __future__ import annotations
 
+import sys
 from collections.abc import Iterator
 from pathlib import Path
 
@@ -101,6 +102,37 @@ def test_a_folder_keeps_only_names_that_follow_the_attachment_pattern(tmp_path: 
 
     assert sorted(_paths(sources)) == sorted(kept)
     assert skipped == ()
+
+
+@pytest.mark.parametrize(
+    "name",
+    [
+        "google.com!!1!2.zip",
+        "google.com!example.com!!2.zip",
+        "google.com!example.com!1!.zip",
+        "google.com!example.com!1!2-zip",
+        "google.com!example.com!1!2.zip.part",
+        "google.com!example.com!1!2.zip!extra",
+        "google.com!example.com!\N{ARABIC-INDIC DIGIT ONE}!2.zip",
+        "google.com!example.com!1!\N{ARABIC-INDIC DIGIT TWO}.zip",
+    ],
+    ids=[
+        "no-domain",
+        "no-begin",
+        "no-end",
+        "no-dot",
+        "suffix-after",
+        "text-after",
+        "begin-in-another-script",
+        "end-in-another-script",
+    ],
+)
+def test_a_name_one_step_from_the_attachment_pattern_is_not_kept(tmp_path: Path, name: str) -> None:
+    """Each name misses the pattern in one place only, so each piece of it has to hold."""
+    _touch(tmp_path, name)
+    good = _touch(tmp_path, _NAME)
+
+    assert _paths(discover([tmp_path])[0]) == (good,)
 
 
 def test_a_folder_keeps_the_copy_suffix_a_browser_adds(tmp_path: Path) -> None:
@@ -268,7 +300,8 @@ def test_a_missing_path_is_skipped_and_the_others_are_still_discovered(tmp_path:
 
     assert _paths(sources) == (good,)
     assert [(entry.path, entry.reason) for entry in skipped] == [(missing, Reason.UNREADABLE)]
-    assert skipped[0].detail  # names the cause, for logs
+    # The name of the error, for logs: its message would repeat the path.
+    assert skipped[0].detail == "FileNotFoundError"
 
 
 def test_a_folder_that_cannot_be_listed_is_skipped_and_the_others_are_still_discovered(
@@ -293,6 +326,7 @@ def test_a_folder_that_cannot_be_listed_is_skipped_and_the_others_are_still_disc
 
     assert _paths(sources) == (good,)
     assert [(entry.path, entry.reason) for entry in skipped] == [(locked, Reason.UNREADABLE)]
+    assert skipped[0].detail == "PermissionError"
 
 
 # ---------------------------------------------------------------------------
@@ -314,6 +348,24 @@ def _nest(root: Path, *parts: str) -> Path:
     folder = root.joinpath(*parts)
     folder.mkdir(parents=True, exist_ok=True)
     return folder
+
+
+def _link_folder(link: Path, target: Path) -> None:
+    """
+    Make a folder lead to another one.
+
+    Args:
+        link (Path): The link to create: a symbolic link or, on Windows, a junction, which any
+            user may create there.
+        target (Path): The folder it leads to.
+    """
+    if sys.platform == "win32":
+        # Imported here because the module exists on Windows only.
+        import _winapi
+
+        _winapi.CreateJunction(str(target), str(link))
+    else:
+        link.symlink_to(target, target_is_directory=True)
 
 
 def test_subfolders_are_searched_only_when_asked(tmp_path: Path) -> None:
@@ -353,52 +405,61 @@ def test_a_recursive_search_stops_at_the_depth_limit(tmp_path: Path) -> None:
     sources, _, _ = discover([tmp_path], recursive=True)
 
     # The folder named by the user is level 0 and ``MAX_FOLDER_DEPTH`` levels lie below it.
+    assert MAX_FOLDER_DEPTH == 8
     assert _paths(sources) == tuple(expected[: MAX_FOLDER_DEPTH + 1])
 
 
 def test_a_recursive_search_does_not_enter_a_linked_folder(tmp_path: Path) -> None:
     real = _nest(tmp_path, "real")
     _touch(real, _NAME)
-    link = tmp_path / "link"
-    try:
-        link.symlink_to(real, target_is_directory=True)
-    except OSError:
-        pytest.skip("the system does not let this user create a symbolic link")
+    _link_folder(tmp_path / "link", real)
 
     sources, _, _ = discover([tmp_path], recursive=True)
 
     assert _paths(sources) == (real / _NAME,)
 
 
+@pytest.mark.parametrize("question", ["is_symlink", "is_junction"])
 def test_a_folder_the_system_reports_as_a_link_is_not_entered(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, question: str
 ) -> None:
-    # Standing in for a link or a junction, which not every user may create (Windows asks for a
-    # privilege); the walk asks the path, so the answer is what counts.
+    # Standing in for the kind of link this system or this user cannot create; the walk asks the
+    # path both questions, and a yes to either one is enough.
     linked = _nest(tmp_path, "linked")
     _touch(linked, _NAME)
     kept = _touch(_nest(tmp_path, "plain"), _NAME)
-    real_is_symlink = Path.is_symlink
+    real_answer = getattr(Path, question)
 
-    def is_symlink(self: Path) -> bool:
+    def answer(self: Path) -> bool:
         """Say ``linked`` is a link and ask the system about everything else."""
-        return self == linked or real_is_symlink(self)
+        return self == linked or real_answer(self)
 
-    monkeypatch.setattr(Path, "is_symlink", is_symlink)
+    monkeypatch.setattr(Path, question, answer)
 
     assert _paths(discover([tmp_path], recursive=True)[0]) == (kept,)
 
 
-def test_a_folder_that_leads_back_up_does_not_loop(tmp_path: Path) -> None:
+def test_a_folder_that_leads_back_up_does_not_loop(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
     inner = _nest(tmp_path, "inner")
     _touch(inner, _NAME)
-    try:
-        (inner / "back").symlink_to(tmp_path, target_is_directory=True)
-    except OSError:
-        pytest.skip("the system does not let this user create a symbolic link")
+    _link_folder(inner / "back", tmp_path)
+    listed: list[Path] = []
+    real_iterdir = Path.iterdir
+
+    def iterdir(self: Path) -> Iterator[Path]:
+        """List any folder as usual, and remember that it was listed."""
+        listed.append(self)
+        return real_iterdir(self)
+
+    monkeypatch.setattr(Path, "iterdir", iterdir)
 
     sources, skipped, _ = discover([tmp_path], recursive=True)
 
+    # The folders listed are the proof: a file found again through the loop is dropped as a
+    # duplicate, so the sources are the same with the loop and without it.
+    assert listed == [tmp_path, inner]
     assert _paths(sources) == (inner / _NAME,)
     assert skipped == ()
 
@@ -422,6 +483,7 @@ def test_a_subfolder_that_cannot_be_listed_is_skipped_and_the_rest_is_still_foun
 
     assert _paths(sources) == (good,)
     assert [(entry.path, entry.reason) for entry in skipped] == [(locked, Reason.UNREADABLE)]
+    assert skipped[0].detail == "PermissionError"
 
 
 def test_a_report_suffix_with_another_name_is_counted_as_passed_over(tmp_path: Path) -> None:
@@ -434,6 +496,13 @@ def test_a_report_suffix_with_another_name_is_counted_as_passed_over(tmp_path: P
     # ``notes.txt`` and ``photo.png`` are not report suffixes, and ``x.eml`` is a candidate.
     assert _names(sources) == [_NAME, "x.eml"]
     assert passed_over == 3
+
+
+def test_a_folder_with_a_report_suffix_is_not_counted_as_passed_over(tmp_path: Path) -> None:
+    _nest(tmp_path, "old.zip")
+    _touch(tmp_path, "renamed.zip")
+
+    assert discover([tmp_path])[2] == 1
 
 
 def test_a_subfolder_is_not_counted_unless_it_is_searched(tmp_path: Path) -> None:
@@ -467,3 +536,10 @@ def test_the_same_folder_given_twice_counts_a_file_once(tmp_path: Path) -> None:
     _touch(tmp_path, "renamed.zip")
 
     assert discover([tmp_path, tmp_path])[2] == 1
+
+
+def test_the_same_folder_spelled_two_ways_counts_a_file_once(tmp_path: Path) -> None:
+    _touch(_nest(tmp_path, "sub"), "renamed.zip")
+    roundabout = tmp_path / "sub" / ".." / "sub"
+
+    assert discover([tmp_path / "sub", roundabout])[2] == 1
