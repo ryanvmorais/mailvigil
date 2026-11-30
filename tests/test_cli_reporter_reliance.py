@@ -27,10 +27,15 @@ from tests.html_helpers import Page
 from mailvigil.cli import main
 from mailvigil.render import RULE
 
-# The two sentences the runs below must print, written out so a change of wording fails here.
+# The sentences the runs below must print, written out so a change of wording fails here
+# (the Portuguese one as a captured stream carries it, folded to ASCII).
 _ALONE = (
     "Every report came from Example Mail, so the answer rests on its numbers alone. Check that "
     "you recognize this reporter."
+)
+_ALONE_PT = (
+    "Todos os relatorios vieram de Example Mail, entao a resposta depende so dos numeros dessa "
+    "organizacao. Confira se voce a reconhece."
 )
 _HALF = (
     "The answer rests on Example Mail (50.0% of the messages): without its reports it would be "
@@ -200,7 +205,7 @@ def test_the_json_note_carries_its_figures(
     make_record_xml: RecordXml,
     capsys: pytest.CaptureFixture[str],
 ) -> None:
-    """Its messages, all of them, the organizations and rule 1; its name and the answer."""
+    """Its messages, all of them (14 a day), the organizations and rule 1; its name, the answer."""
     folder = halves(tmp_path / "r", make_report_xml, make_record_xml)
     config = str(write_config(tmp_path / "c.toml"))
 
@@ -208,13 +213,11 @@ def test_the_json_note_carries_its_figures(
 
     assert (code, err) == (0, "")
     document = json.loads(out)
-    # why: rule 3 measures every message, and each half holds the same number of them.
-    total = document["rules"][2]["measured"]
     notes = [note for note in document["notes"] if note["kind"] == "reporter_reliance"]
     assert notes == [
         {
             "kind": "reporter_reliance",
-            "numbers": [total // 2, total, 2, 1],
+            "numbers": [196, 392, 2, 1],
             "texts": ["Example Mail", "too_early"],
         }
     ]
@@ -244,10 +247,10 @@ def test_the_note_is_in_portuguese_with_lang(
     folder = write_window(tmp_path / "r", make_report_xml, make_record_xml, days=LONG)
     config = str(write_config(tmp_path / "c.toml"))
 
-    code, out, _err = run(capsys, "verdict", str(folder), "--config", config, "--lang", "pt-BR")
+    code, out, err = run(capsys, "verdict", str(folder), "--config", config, "--lang", "pt-BR")
 
-    assert code == 0
-    assert "vieram de Example Mail" in flat(out)
+    assert (code, err) == (0, "")
+    assert _ALONE_PT in flat(out)
 
 
 # ---------------------------------------------------------------------------
@@ -395,14 +398,22 @@ def test_a_hostile_organization_name_reaches_the_note_cleaned_and_only_as_text(
     make_record_xml: RecordXml,
     capsys: pytest.CaptureFixture[str],
 ) -> None:
-    """The text has no control character; the page has the markup of an innocent name."""
+    """No output has a control character; the page has the markup of an innocent name."""
     out, page = _page_from(tmp_path / "bad", make_report_xml, make_record_xml, capsys, _HOSTILE)
     _out, innocent = _page_from(
         tmp_path / "good", make_report_xml, make_record_xml, capsys, "Innocent"
     )
 
-    assert flat(out).split("Every report came from ", 1)[1].startswith("<b onclick=x>Evil</b>")
+    assert _ALONE.replace("Example Mail", "<b onclick=x>Evil</b> Org") in flat(out)
     assert "\N{RIGHT-TO-LEFT OVERRIDE}" not in out and "\t" not in out
     assert shape(page) == shape(innocent)
-    assert any("Every report came from <b onclick=x>Evil</b>" in text for text in page.texts)
+    assert _ALONE.replace("Example Mail", "<b onclick=x>Evil</b>  Org") in page.texts
     assert "\N{RIGHT-TO-LEFT OVERRIDE}" not in page.text
+
+    # why: the text and the page clean the name again as they fit it, and the JSON does not
+    config = str(tmp_path / "bad" / "c.toml")
+    folder = str(tmp_path / "bad" / "r")
+    code, document, _err = run(capsys, "verdict", folder, "--config", config, "--json")
+    assert code == 0
+    (note,) = json.loads(document)["notes"]
+    assert note["texts"] == ["<b onclick=x>Evil</b>  Org", "too_early"]
