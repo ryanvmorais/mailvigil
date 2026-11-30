@@ -155,6 +155,9 @@ def _all_words(peer: ScriptedPeer) -> bytes:
         ("~peter/mail/台北/日本語", "~peter/mail/&U,BTFw-/&ZeVnLIqe-"),  # RFC 3501, 5.1.3
         ("A&B", "A&-B"),
         ("&", "&-"),
+        ("é&B", "&AOk-&-B"),  # a "&" is never part of a run, on either side of it
+        ("&é", "&-&AOk-"),
+        ("é&&é", "&AOk-&-&-&AOk-"),
         ("ñáé", "&APEA4QDp-"),  # one run of three characters
         ("😀", "&2D3eAA-"),  # outside the BMP: a surrogate pair
         ("台北", "&U,BTFw-"),  # a "/" of the base64 becomes ","

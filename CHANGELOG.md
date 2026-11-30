@@ -12,6 +12,12 @@ first release and contains `v0.1` to `v0.9`, `v0.10` (several domains) arrived i
 
 ## [Unreleased]
 
+### Fixed
+
+- **`fetch` finds a folder whose name has a `&` right after a character outside ASCII**, such as
+  `Café&Bar`. The `&` was encoded together with that character instead of as `&-` (RFC 3501), so
+  a server could answer that there is no such folder.
+
 ## [1.8.2] - 2026-11-27
 
 ### Fixed
