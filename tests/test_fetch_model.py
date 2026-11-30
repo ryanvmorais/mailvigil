@@ -66,17 +66,14 @@ def test_a_refusal_carries_a_partial_outcome() -> None:
 
 def test_the_detail_is_cleaned_of_control_and_bidirectional_characters() -> None:
     hostile = "NO\r\n* BYE \x1b[31mfake\x1b[0m \u202eevil\u202c done"
-    detail = FetchRefused(FetchReason.PROTOCOL_ERROR, hostile).detail
-    assert "\r" not in detail
-    assert "\n" not in detail
-    assert "\x1b" not in detail
-    assert "\u202e" not in detail
-    assert "\u202c" not in detail
-    assert "fake" in detail
+    refusal = FetchRefused(FetchReason.PROTOCOL_ERROR, hostile)
+    assert refusal.detail == "NO  * BYE [31mfake[0m evil done"
+    # What ``repr`` and the pickling of an exception use holds no more than the detail does.
+    assert refusal.args == (FetchReason.PROTOCOL_ERROR, refusal.detail)
 
 
 def test_the_detail_is_cut_at_200_characters() -> None:
-    assert len(FetchRefused(FetchReason.PROTOCOL_ERROR, "x" * 300).detail) == 200
+    assert FetchRefused(FetchReason.PROTOCOL_ERROR, "x" * 200 + "y").detail == "x" * 200
 
 
 def test_the_text_of_a_refusal_is_the_reason_then_the_detail() -> None:
@@ -119,8 +116,9 @@ def test_the_outcome_is_frozen() -> None:
         _outcome().saved = 0  # type: ignore[misc]  # the point of the test
 
 
-def test_the_outcome_is_slotted() -> None:
+def test_the_outcome_and_the_search_result_are_slotted() -> None:
     assert not hasattr(_outcome(), "__dict__")
+    assert not hasattr(SearchResult(uids=(), dropped=0), "__dict__")
 
 
 def test_the_search_result_is_frozen_and_holds_the_uids_and_the_dropped_tokens() -> None:
@@ -140,14 +138,11 @@ def test_the_constants_have_the_values_of_the_design_table() -> None:
     assert model.DEADLINE_SECONDS == 1800
     assert model.DEFAULT_LIMIT == 500
     assert model.MAX_LIMIT == 10_000
+    assert model.MAX_RUN_BYTES == 256 * 1024 * 1024
     assert model.SIZE_BATCH == 100
     assert model.LINE_LIMIT == 1_000_000
     assert model.LITERAL_OTHER == 64 * 1024
     assert model.UID_MAX == 2**32 - 1
-
-
-def test_the_default_limit_fits_in_the_maximum() -> None:
-    assert 1 <= model.DEFAULT_LIMIT <= model.MAX_LIMIT
 
 
 def test_the_message_cap_is_the_object_of_the_mail_reader() -> None:
@@ -160,11 +155,22 @@ def test_the_message_cap_is_the_object_of_the_mail_reader() -> None:
 # ---------------------------------------------------------------------------
 
 
-def test_importing_the_vocabulary_does_not_import_imaplib() -> None:
+@pytest.mark.parametrize(
+    ("modules", "loaded"),
+    [
+        ("mailvigil.fetch.errors, mailvigil.fetch.model", "[]"),
+        # The control: the adapter is what loads them, so the names are the right ones.
+        ("mailvigil.fetch.imap", "['imaplib', 'mailvigil.fetch.imap']"),
+    ],
+    ids=["vocabulary", "adapter"],
+)
+def test_importing_the_vocabulary_does_not_import_imaplib(modules: str, loaded: str) -> None:
     """Importing the vocabulary loads no IMAP code, so the offline commands stay offline (RF-09)."""
     code = (
-        "import sys, mailvigil.fetch.errors, mailvigil.fetch.model; "
-        "bad = [m for m in ('imaplib', 'mailvigil.fetch.imap') if m in sys.modules]; "
-        "sys.exit(len(bad))"
+        f"import sys, {modules}; "
+        "print([m for m in ('imaplib', 'mailvigil.fetch.imap') if m in sys.modules])"
     )
-    assert subprocess.run([sys.executable, "-I", "-c", code], check=False).returncode == 0
+    done = subprocess.run(
+        [sys.executable, "-I", "-c", code], capture_output=True, text=True, check=True, timeout=60
+    )
+    assert done.stdout.strip() == loaded

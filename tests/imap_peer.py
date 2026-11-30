@@ -24,6 +24,10 @@ Handler = Callable[[bytes, bytes, "ScriptedPeer"], bytes | None]
 # How long the server thread waits for a command before it looks at the stop signal.
 _POLL = 0.02
 
+# The timeout of the client socket until the bounds set theirs: a receive that skips them fails
+# after this long instead of hanging the run.
+_SAFETY = 5.0
+
 # A password no output may ever contain: the tests search every refusal and command for it (RNF-02).
 CANARY = "canary-pw-7Q!"
 
@@ -111,8 +115,26 @@ class ScriptedPeer:
         self._greeting = greeting
         self._capabilities = capabilities
         self._stopping = threading.Event()
+        self._connections: list[PairedImap] = []
         self._thread = threading.Thread(target=self._serve, daemon=True)
         self._thread.start()
+
+    def connect(
+        self, *, clock: Callable[[], float] = lambda: 0.0, deadline: float = 1_000_000.0
+    ) -> PairedImap:
+        """
+        Connect to this server and read its greeting; ``close`` drops the connection.
+
+        Args:
+            clock (Callable[[], float], optional): The clock. Default: always zero.
+            deadline (float, optional): The deadline, in the unit of ``clock``. Default: far away.
+
+        Returns:
+            PairedImap: The bounded connection.
+        """
+        connection = PairedImap(self.client, clock=clock, deadline=deadline)
+        self._connections.append(connection)
+        return connection
 
     def send(self, data: bytes) -> None:
         """
@@ -174,7 +196,12 @@ class ScriptedPeer:
         self._thread.join(timeout=5)
 
     def close(self) -> None:
-        """Close both ends and wait for the thread."""
+        """Drop the connections, close both ends and wait for the thread."""
+        # The library also holds a file over the socket on some versions: only its own shutdown
+        # closes that one, and a socket left to the collector warns in some other test.
+        for connection in self._connections:
+            with contextlib.suppress(OSError):
+                connection.shutdown()
         self.hang_up()
         for end in (self.client, self._server):
             with contextlib.suppress(OSError):
@@ -219,6 +246,7 @@ class PairedImap(_Bounds):
         Returns:
             socket.socket: The client end of the pair.
         """
+        self._paired.settimeout(_SAFETY)
         return self._paired
 
 
@@ -248,7 +276,7 @@ def open_mailbox(
     Returns:
         ImapMailbox: The mailbox.
     """
-    connection = PairedImap(peer.client, clock=clock, deadline=deadline)
+    connection = peer.connect(clock=clock, deadline=deadline)
     if login:
         connection.login(quote("reader"), secret)
     if selected:

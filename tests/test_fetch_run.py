@@ -65,6 +65,7 @@ def _run(
     mailbox: FakeMailbox,
     store: Store,
     *,
+    folder: str = "INBOX",
     limit: int = 500,
     since: date | None = None,
     clock: ManualClock | None = None,
@@ -76,6 +77,7 @@ def _run(
     Args:
         mailbox (FakeMailbox): The mailbox.
         store (Store): The store.
+        folder (str, optional): The folder to read. Default: ``INBOX``.
         limit (int, optional): The limit of new messages. Default: ``500``.
         since (date | None, optional): The lower bound of the search. Default: ``None``.
         clock (ManualClock | None, optional): The clock. Default: a new one at zero.
@@ -86,7 +88,7 @@ def _run(
     """
     return fetch_reports(
         mailbox,
-        "INBOX",
+        folder,
         since,
         store,
         limit,
@@ -153,9 +155,9 @@ def test_saves_every_new_message_under_its_tagged_name(tmp_path: Path) -> None:
 def test_selects_the_folder_and_searches_with_the_date(tmp_path: Path) -> None:
     mailbox = _mailbox(1)
 
-    _run(mailbox, _store(tmp_path), since=date(2026, 10, 1))
+    _run(mailbox, _store(tmp_path), folder="Reports", since=date(2026, 10, 1))
 
-    assert mailbox.called("select") == [("select", "INBOX")]
+    assert mailbox.called("select") == [("select", "Reports")]
     assert mailbox.called("search") == [("search", date(2026, 10, 1))]
 
 
@@ -212,6 +214,8 @@ def test_a_rerun_saves_nothing_and_leaves_every_file_untouched(tmp_path: Path) -
     _run(_mailbox(1, 2, 3), store)
     before = {name: (store.directory / name).read_bytes() for name in _names(store)}
     again = _mailbox(1, 2, 3)
+    # Other bytes under the same UIDs: a file written again would not be as it was.
+    again.bodies = {uid: build_message(f"changed {uid}") for uid in again.bodies}
 
     outcome = _run(again, store)
 
@@ -427,6 +431,21 @@ def test_the_bytes_of_one_run_count_what_arrived_not_what_was_announced(
     _adds_up(outcome)
 
 
+def test_a_message_that_does_not_fit_ends_the_run_even_when_an_older_one_would(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The run stops there, newest first; it does not go looking for what still fits."""
+    mailbox, store = _mailbox(1, 2, 3), _store(tmp_path)
+    size = len(mailbox.bodies[3] or b"")
+    mailbox.announced[2] = 10 * size
+    monkeypatch.setattr(run_module, "MAX_RUN_BYTES", 3 * size)
+
+    outcome = _run(mailbox, store)
+
+    assert _requested(mailbox) == [3]
+    assert outcome == FetchOutcome(matched=3, saved=1, already=0, too_large=0, skipped=0, left=2)
+
+
 def test_a_message_that_fits_exactly_in_the_bytes_of_the_run_is_downloaded(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -497,6 +516,28 @@ def test_a_refusal_from_the_mailbox_during_the_downloads_carries_the_outcome(
         matched=3, saved=1, already=0, too_large=0, skipped=0, left=2
     )
     assert _names(store) == ["0badc0de-1-3.eml"]
+
+
+def test_a_refusal_after_every_kind_of_message_still_adds_up(tmp_path: Path) -> None:
+    """Each of the six numbers is different, so one that is lost or swapped is seen."""
+    store = _store(tmp_path)
+    for uid in (20, 19, 18, 17, 16, 15):
+        store.save(1, uid, b"saved before")
+    mailbox = _mailbox(*range(1, 21))
+    mailbox.dropped = 2
+    for uid in (14, 13):  # announced over the cap
+        mailbox.announced[uid] = MAX_MESSAGE_BYTES + 1
+    mailbox.unsized.add(12)
+    mailbox.message_failures[10] = FetchRefused(FetchReason.TIMEOUT)
+
+    with pytest.raises(FetchRefused) as caught:
+        _run(mailbox, store, limit=7)
+
+    # The limit takes 14 to 8; 11 is saved, 10 fails, so 10, 9 and 8 join the 7 beyond the limit.
+    assert caught.value.outcome == FetchOutcome(
+        matched=22, saved=1, already=6, too_large=2, skipped=3, left=10
+    )
+    _adds_up(caught.value.outcome)
 
 
 def test_a_refusal_of_the_size_query_carries_an_outcome_with_nothing_saved(
@@ -587,9 +628,18 @@ def test_the_clean_up_runs_even_when_the_folder_is_refused(
 # ---------------------------------------------------------------------------
 
 
-def test_the_module_reads_no_time_environment_or_arguments() -> None:
-    # The clock and the deadline are arguments, so a test moves time by hand (RNF-04).
-    tree = ast.parse(Path(run_module.__file__).read_text(encoding="utf-8"))
+def _hidden_inputs(source: str) -> set[str]:
+    """
+    Find what a module uses of the clock, the environment and the command line.
+
+    Args:
+        source (str): The text of the module.
+
+    Returns:
+        set[str]: The names of the modules it imports and of the attributes it reads, out of those
+            that are an input no caller passed.
+    """
+    tree = ast.parse(source)
     imported = {
         alias.name.split(".")[0]
         for node in ast.walk(tree)
@@ -600,6 +650,35 @@ def test_the_module_reads_no_time_environment_or_arguments() -> None:
         for node in ast.walk(tree)
         if isinstance(node, ast.ImportFrom)
     }
-    assert not imported & {"time", "os", "sys", "argparse", "getpass"}
     names = {node.attr for node in ast.walk(tree) if isinstance(node, ast.Attribute)}
-    assert not names & {"environ", "argv", "getenv", "now", "today", "time", "monotonic"}
+    return (imported & {"time", "os", "sys", "argparse", "getpass"}) | (
+        names & {"environ", "argv", "getenv", "now", "today", "time", "monotonic"}
+    )
+
+
+@pytest.mark.parametrize(
+    ("source", "found"),
+    [
+        ("import time", "time"),
+        ("from time import monotonic", "time"),
+        ("import os.path", "os"),
+        ("import sys", "sys"),
+        ("import argparse", "argparse"),
+        ("from getpass import getpass", "getpass"),
+        ("x.environ", "environ"),
+        ("x.argv", "argv"),
+        ("x.getenv('A')", "getenv"),
+        ("date.now()", "now"),
+        ("date.today()", "today"),
+        ("x.time()", "time"),
+        ("x.monotonic()", "monotonic"),
+    ],
+)
+def test_a_hidden_input_is_found(source: str, found: str) -> None:
+    """The control of the next test: each word of the list is one it can see."""
+    assert _hidden_inputs(source) == {found}
+
+
+def test_the_module_reads_no_time_environment_or_arguments() -> None:
+    # The clock and the deadline are arguments, so a test moves time by hand (RNF-04).
+    assert _hidden_inputs(Path(run_module.__file__).read_text(encoding="utf-8")) == set()

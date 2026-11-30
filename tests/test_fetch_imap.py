@@ -19,6 +19,7 @@ import re
 import socket
 import ssl
 import threading
+import traceback
 from collections.abc import Callable, Iterator
 from datetime import date
 from pathlib import Path
@@ -30,7 +31,6 @@ from fetch_helpers import TEST_CA_PEM, TEST_CA_SUBJECT, ManualClock
 from imap_peer import (
     CANARY,
     Handler,
-    PairedImap,
     ScriptedPeer,
     literal_fetch,
     ok,
@@ -159,13 +159,14 @@ def _all_words(peer: ScriptedPeer) -> bytes:
         ("😀", "&2D3eAA-"),  # outside the BMP: a surrogate pair
         ("台北", "&U,BTFw-"),  # a "/" of the base64 becomes ","
         ("a é b é", "a &AOk- b &AOk-"),  # two runs
+        (" %'~", " %'~"),  # the ends of the printable ranges around "&" go as they are
     ],
 )
 def test_encode_folder_is_modified_utf7(name: str, encoded: str) -> None:
     assert encode_folder(name) == encoded
 
 
-@pytest.mark.parametrize("name", ["a\nb", "a\rb", "a\x00b", "a\tb", "\x7f", "caf\x1bé"])
+@pytest.mark.parametrize("name", ["a\nb", "a\rb", "a\x00b", "a\tb", "a\x1fb", "\x7f", "caf\x1bé"])
 def test_encode_folder_refuses_a_control_character(name: str) -> None:
     assert _refused(lambda: encode_folder(name)).reason is FetchReason.FOLDER_NOT_FOUND
 
@@ -204,6 +205,14 @@ def test_format_since_is_dd_mon_yyyy_in_english(day: date, text: str) -> None:
     assert format_since(day) == text
 
 
+def test_format_since_names_every_month_in_english() -> None:
+    """Written out here, not read from the module: a wrong name there must fail here."""
+    names = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"]
+    assert [format_since(date(2026, month, 9)) for month in range(1, 13)] == [
+        f"09-{name}-2026" for name in names
+    ]
+
+
 def test_format_since_never_calls_strftime() -> None:
     assert format_since(_NoStrftime(2026, 2, 3)) == "03-Feb-2026"
 
@@ -216,7 +225,9 @@ def test_format_since_ignores_the_locale() -> None:
         except locale.Error:
             continue
         try:
-            assert format_since(date(2026, 2, 3)) == "03-Feb-2026"
+            # May is "mai" in Portuguese and "Mai" in German; February is "Feb" in German too.
+            assert date(2026, 5, 3).strftime("%b") != "May"
+            assert format_since(date(2026, 5, 3)) == "03-May-2026"
         finally:
             locale.setlocale(locale.LC_TIME, old)
         return
@@ -244,6 +255,8 @@ def test_format_since_ignores_the_locale() -> None:
         ([b"1 0x10 3"], (1, 3), 1),
         ([b"1 2.5 3"], (1, 3), 1),
         ([b"1 4294967296 3"], (1, 3), 1),  # one over UID_MAX
+        ([b"0000000005 00000000007"], (5,), 1),  # ten digits are read, eleven are not
+        ([b"1 0 x 3"], (1, 3), 2),  # each bad word is counted
         ([b"1 " + b"9" * 10_000 + b" 3"], (1, 3), 1),  # int() must never see it
         ([b"1 \xd9\xa3 3"], (1, 3), 1),  # a non-ASCII digit
         ([b"abc 1"], (1,), 1),
@@ -268,13 +281,24 @@ def test_parse_search(data: Any, uids: tuple[int, ...], dropped: int) -> None:
         ([b"1 (UID 0 RFC822.SIZE 500)"], {}),  # zero is no UID
         ([b"1 (UID 99 RFC822.SIZE 500)"], {}),  # not asked about
         ([b"1 (UID 10 RFC822.SIZE " + b"9" * 10_000 + b")"], {}),
+        # Ten digits are read in each of the three places, eleven in none.
+        ([b"1234567890 (UID 10 RFC822.SIZE 500)"], {10: 500}),
+        ([b"12345678901 (UID 10 RFC822.SIZE 500)"], {}),
+        ([b"1 (UID 10 RFC822.SIZE 9876543210)"], {10: 9876543210}),
+        ([b"1 (UID 10 RFC822.SIZE 98765432109)"], {}),
+        ([b"1 (UID 4294967295 RFC822.SIZE 500)"], {UID_MAX: 500}),
+        ([b"1 (UID 00000000101 RFC822.SIZE 500)"], {}),
+        # A third attribute, whatever it is called, makes the line another one.
+        ([b"1 (UID 10 RFC822.SIZE 500 MODSEQ 7)"], {}),
+        ([b"1 (UID 10 RFC822.SIZE 500 RFC822xSIZE 7)"], {}),
+        ([b"1 (UID 10 RFC822.SIZE 500) more"], {}),
         ([None], {}),
         (None, {}),
         ([(b"1 (UID 10 RFC822.SIZE {2}", b"55")], {}),
     ],
 )
 def test_parse_sizes(data: Any, sizes: dict[int, int]) -> None:
-    assert parse_sizes(data, {10, 11}) == sizes
+    assert parse_sizes(data, {10, 11, UID_MAX}) == sizes
 
 
 @pytest.mark.parametrize(
@@ -290,7 +314,8 @@ def test_parse_validity(data: Any, validity: int) -> None:
     [[None], None, [], [b"0"], [b"-3"], [b"4294967296"], [b"1" * 5000], [b"abc"], [(b"1", b"2")]],
 )
 def test_parse_validity_refuses_what_is_not_a_validity_number(data: Any) -> None:
-    assert _refused(lambda: parse_validity(data)).reason is FetchReason.PROTOCOL_ERROR
+    refused = _refused(lambda: parse_validity(data))
+    assert str(refused) == "protocol_error: the server sent no valid UIDVALIDITY"
 
 
 # ---------------------------------------------------------------------------
@@ -309,6 +334,7 @@ class _Recorder:
         self.shutdowns = 0
         self.raises: BaseException | None = None
         self.login_raises: BaseException | None = None
+        self.select_raises: BaseException | None = None
 
 
 @pytest.fixture
@@ -320,7 +346,8 @@ def fake_ssl(monkeypatch: pytest.MonkeyPatch) -> _Recorder:
         monkeypatch (pytest.MonkeyPatch): The fixture.
 
     Returns:
-        _Recorder: What the fake saw; set ``raises`` or ``login_raises`` to script a failure.
+        _Recorder: What the fake saw; set ``raises``, ``login_raises`` or ``select_raises`` to
+            script a failure.
     """
     recorder = _Recorder()
 
@@ -341,6 +368,13 @@ def fake_ssl(monkeypatch: pytest.MonkeyPatch) -> _Recorder:
             recorder.plain_responses.append(authobject(b""))
             if recorder.login_raises is not None:
                 raise recorder.login_raises
+
+        def begin(self) -> None:
+            """Start a command; the fake counts no bytes."""
+
+        def select(self, name: str, readonly: bool) -> None:
+            assert recorder.select_raises is not None
+            raise recorder.select_raises
 
         def shutdown(self) -> None:
             recorder.shutdowns += 1
@@ -486,15 +520,51 @@ def test_the_port_only_changes_where_to_connect(fake_ssl: _Recorder) -> None:
         assert options["timeout"] == imap.SOCKET_TIMEOUT
 
 
-def test_no_path_builds_an_unverified_context() -> None:
+def test_the_clock_and_the_deadline_of_the_run_bound_the_connection(fake_ssl: _Recorder) -> None:
+    """The greeting and the login are read through them, before there is a mailbox."""
+    clock = ManualClock(3.0)
+    _connect(clock=clock, deadline=77.0)
+    ((_, _, options),) = fake_ssl.calls
+    assert options["clock"] is clock
+    assert options["deadline"] == 77.0
+
+
+def test_the_mailbox_scrubs_the_password_it_logged_in_with(fake_ssl: _Recorder) -> None:
+    fake_ssl.select_raises = OSError(f"lost {CANARY} here")
+    refused = _refused(lambda: _connect().select("INBOX"))
+    assert str(refused) == "host_unreachable: lost *** here"
+
+
+@pytest.mark.parametrize(
+    ("now", "reason"), [(49.9, FetchReason.TIMEOUT), (50.0, FetchReason.DEADLINE_EXCEEDED)]
+)
+def test_the_mailbox_tells_a_timeout_from_the_deadline(
+    fake_ssl: _Recorder, now: float, reason: FetchReason
+) -> None:
+    fake_ssl.select_raises = TimeoutError("timed out")
+    clock = ManualClock()
+    mailbox = _connect(clock=clock, deadline=50.0)
+    clock.now = now
+    assert _refused(lambda: mailbox.select("INBOX")).reason is reason
+
+
+# The ways to ask for an unverified context, each with a line of code it has to find. The last is
+# the library's own ``cafile`` argument, which would replace the system's trust, not add to it.
+_LOOSE = {
+    r"_create_unverified_context": "ssl._create_unverified_context()",
+    r"_create_stdlib_context": "ssl._create_stdlib_context()",
+    r"CERT_NONE": "context.verify_mode = ssl.CERT_NONE",
+    r"check_hostname\s*=\s*False": "context.check_hostname = False",
+    r"ssl_context\s*=\s*None": "ssl_context=None",
+    r"create_default_context\([^)]": "ssl.create_default_context(cafile=path)",
+}
+
+
+@pytest.mark.parametrize(("pattern", "sample"), _LOOSE.items())
+def test_no_path_builds_an_unverified_context(pattern: str, sample: str) -> None:
     """The module's source names none of the ways to ask for an unverified context (ADR-2)."""
-    source = Path(imap.__file__).read_text(encoding="utf-8")
-    for forbidden in ("_create_unverified_context", "_create_stdlib_context", "CERT_NONE"):
-        assert forbidden not in source
-    assert not re.search(r"check_hostname\s*=\s*False", source)
-    assert not re.search(r"ssl_context\s*=\s*None", source)
-    # The library's own ``cafile`` argument would replace the system's trust, not add to it.
-    assert not re.search(r"create_default_context\([^)]", source)
+    assert re.search(pattern, sample)
+    assert not re.search(pattern, Path(imap.__file__).read_text(encoding="utf-8"))
 
 
 @pytest.mark.parametrize(
@@ -530,10 +600,43 @@ def test_a_refusal_the_connection_raises_passes_through(fake_ssl: _Recorder) -> 
     assert _refused(_connect).reason is FetchReason.DEADLINE_EXCEEDED
 
 
-def test_a_timeout_after_the_deadline_is_the_deadline(fake_ssl: _Recorder) -> None:
-    fake_ssl.raises = TimeoutError("timed out")
-    refused = _refused(lambda: _connect(clock=ManualClock(50.0), deadline=10.0))
-    assert refused.reason is FetchReason.DEADLINE_EXCEEDED
+@pytest.mark.parametrize("step", ["raises", "login_raises"], ids=["opening", "login"])
+@pytest.mark.parametrize(
+    ("now", "reason"), [(9.9, FetchReason.TIMEOUT), (10.0, FetchReason.DEADLINE_EXCEEDED)]
+)
+def test_a_timeout_from_the_deadline_on_is_the_deadline(
+    fake_ssl: _Recorder, step: str, now: float, reason: FetchReason
+) -> None:
+    setattr(fake_ssl, step, TimeoutError("timed out"))
+    assert _refused(lambda: _connect(clock=ManualClock(now), deadline=10.0)).reason is reason
+
+
+@pytest.mark.parametrize("step", ["raises", "login_raises"], ids=["opening", "login"])
+def test_a_bug_is_not_dressed_up_as_a_refusal(fake_ssl: _Recorder, step: str) -> None:
+    """Only what the library documents becomes a refusal; anything else is left to crash."""
+    setattr(fake_ssl, step, RuntimeError("a bug"))
+    with pytest.raises(RuntimeError, match=r"^a bug$"):
+        _connect()
+
+
+@pytest.mark.parametrize(
+    ("step", "raised"),
+    [
+        ("raises", OSError(f"bad {CANARY}")),
+        ("login_raises", imaplib.IMAP4.error(f"bad {CANARY}")),
+        ("login_raises", imaplib.IMAP4.abort(f"bad {CANARY}")),
+        ("select_raises", OSError(f"bad {CANARY}")),
+    ],
+    ids=["opening", "login", "lost-in-login", "mailbox"],
+)
+def test_a_traceback_of_a_refusal_does_not_show_what_the_library_said(
+    fake_ssl: _Recorder, step: str, raised: BaseException
+) -> None:
+    """The library's text may echo the password; the refusal hides the exception it came from."""
+    setattr(fake_ssl, step, raised)
+    refused = _refused(lambda: _connect().select("INBOX"))
+    assert CANARY in str(raised)
+    assert CANARY not in "".join(traceback.format_exception(refused))
 
 
 def test_a_rejected_login_is_login_failed_with_no_detail(fake_ssl: _Recorder) -> None:
@@ -583,8 +686,19 @@ def test_the_user_is_quoted_in_the_login(fake_ssl: _Recorder) -> None:
 
 @pytest.mark.parametrize(
     "password",
-    ["", "pass\nword", "pass\rword", "a\x00b", "pa\x7fss", "pa\x85ss", "a\udcffb"],
-    ids=["empty", "lf", "cr", "nul", "del", "c1", "lone-surrogate"],
+    [
+        "",
+        "pass\nword",
+        "pass\rword",
+        "a\x00b",
+        "pa\x1fss",
+        "pa\x7fss",
+        "pa\x80ss",
+        "pa\x85ss",
+        "pa\x9fss",
+        "a\udcffb",
+    ],
+    ids=["empty", "lf", "cr", "nul", "us", "del", "c1-first", "c1", "c1-last", "lone-surrogate"],
 )
 def test_an_unusable_password_is_refused_before_the_connection_opens(
     fake_ssl: _Recorder, password: str
@@ -596,7 +710,7 @@ def test_an_unusable_password_is_refused_before_the_connection_opens(
 
 @pytest.mark.parametrize("user", ["", "a\nb", "a\x00b", "a\udcffb"])
 def test_an_unusable_user_is_a_programming_error(fake_ssl: _Recorder, user: str) -> None:
-    with pytest.raises(ValueError, match="user name"):
+    with pytest.raises(ValueError, match=r"^the user name is empty or has a control character$"):
         _connect(user=user)
     assert fake_ssl.calls == []
 
@@ -607,8 +721,9 @@ def test_an_unusable_user_is_a_programming_error(fake_ssl: _Recorder, user: str)
         ("reader", "sénha", "\0reader\0sénha".encode()),
         ("usér", CANARY, f"\0usér\0{CANARY}".encode()),
         ("日本", "パス", "\0日本\0パス".encode()),
+        ("reader", "a\xa0b", "\0reader\0a\xa0b".encode()),  # the first character after C1
     ],
-    ids=["password", "user", "both"],
+    ids=["password", "user", "both", "after-c1"],
 )
 def test_a_credential_outside_ascii_goes_by_plain_in_utf8(
     fake_ssl: _Recorder, user: str, password: str, expected: bytes
@@ -672,6 +787,48 @@ def test_the_password_is_scrubbed_from_every_form_the_library_may_echo() -> None
     assert imap._scrub("nothing to hide", secret) == "nothing to hide"
 
 
+# A password whose seven forms differ from each other and none of which is inside another: the
+# accent changes the bytes, the two quotes make ``repr`` escape one, the backslash is doubled.
+_ODD = "é'\"\\z"
+
+
+@pytest.mark.parametrize(
+    "form",
+    [
+        "é'\"\\z",
+        "é'\"\\\\z",
+        "é'\\\"\\\\z",
+        "é\\'\"\\\\z",
+        "\ufffd\ufffd'\"\\z",
+        "\\xc3\\xa9\\'\"\\\\z",
+        "w6knIlx6",
+    ],
+    ids=["typed", "escaped", "quoted", "repr", "bytes-as-ascii", "repr-of-bytes", "base64"],
+)
+def test_each_form_of_the_password_is_scrubbed_wherever_it_is(form: str) -> None:
+    """Each form written out, alone and twice: no other form of the list takes its place."""
+    assert imap._scrub(f"a {form} b {form} c", _ODD) == "a *** b *** c"
+
+
+def test_a_password_the_cleaning_leaves_empty_scrubs_nothing_else() -> None:
+    """Nothing is left of it to look for, and an empty form would match between every character."""
+    assert imap._scrub("no such folder", "\u200b\u200b") == "no such folder"
+
+
+def test_a_password_with_a_character_the_cleaning_drops_is_scrubbed_in_base64() -> None:
+    """The cleaning does not touch the base64 of the password as typed."""
+    secret = "zero\u200bwidth-pw"
+    echoed = base64.b64encode(secret.encode()).decode()
+    assert imap._scrub(f"echo {echoed}", secret) == "echo ***"
+
+
+def test_the_words_of_a_server_are_read_as_ascii_line_by_line() -> None:
+    """A literal and a missing line are no text; a byte outside ASCII is marked, not dropped."""
+    lines = [b"caf\xe9 closed", None, (b"1 {3}", b"abc"), b"try later"]
+    assert imap._server_text(lines) == "caf\ufffd closed try later"
+    assert imap._server_text(None) == ""
+
+
 @pytest.mark.parametrize("inside", ["\x00", "\x1b", "\u200b", "\u2028"])
 def test_an_echo_broken_by_a_character_the_cleaning_drops_is_still_scrubbed(inside: str) -> None:
     """The cleaning would join the two halves; it runs before the scrub, so they never meet."""
@@ -690,16 +847,12 @@ def test_a_password_with_a_character_the_cleaning_drops_is_scrubbed_once_cleaned
 def test_a_hostile_error_text_is_cleaned_and_cut(fake_ssl: _Recorder) -> None:
     fake_ssl.raises = OSError("\x1b[31m‮evil\u0007\r\n" + "x" * 500 + CANARY)
     refused = _refused(_connect)
-    assert len(refused.detail) <= DETAIL_LIMIT
-    assert not set(refused.detail) & {"\x1b", "‮", "\x07", "\r", "\n"}
+    assert refused.detail == "[31mevil  " + "x" * (DETAIL_LIMIT - 10)
 
 
 def test_the_password_never_reaches_a_detail(fake_ssl: _Recorder) -> None:
     fake_ssl.raises = OSError(f"connection to {CANARY} failed")
-    refused = _refused(_connect)
-    assert CANARY not in refused.detail
-    assert "***" in refused.detail
-    assert CANARY not in str(refused)
+    assert str(_refused(_connect)) == "host_unreachable: connection to *** failed"
 
 
 # ---------------------------------------------------------------------------
@@ -764,7 +917,7 @@ def test_plain_sends_one_base64_response_with_the_utf8_credentials(
         return ok(tags[0])  # the next line is the response, not a command
 
     peer = peers(handler, capabilities=b"IMAP4rev1 AUTH=PLAIN")
-    connection = PairedImap(peer.client, clock=ManualClock(), deadline=_FAR)
+    connection = peer.connect()
     imap._sign_in(connection, "usér", "sénha")
     peer.close()
 
@@ -826,16 +979,20 @@ def test_a_no_on_examine_is_folder_not_found(peers: Callable[..., ScriptedPeer])
     )
     mailbox = open_mailbox(peer)
     refused = _refused(lambda: mailbox.select("Nope"))
-    assert refused.reason is FetchReason.FOLDER_NOT_FOUND
-    assert "Unknown Mailbox" in refused.detail
+    assert str(refused) == "folder_not_found: [NONEXISTENT] Unknown Mailbox"
     mailbox.close()
 
 
-def test_a_bad_on_examine_is_a_protocol_error(peers: Callable[..., ScriptedPeer]) -> None:
+def test_a_bad_on_examine_is_a_protocol_error_and_the_goodbye_is_still_said(
+    peers: Callable[..., ScriptedPeer],
+) -> None:
+    """A ``BAD`` is an answer like any other: the stream is where it should be."""
     peer = peers(_script((b"EXAMINE", lambda tag, _: refuse(tag, b"syntax", b"BAD"))))
     mailbox = open_mailbox(peer)
     assert _refused(lambda: mailbox.select("INBOX")).reason is FetchReason.PROTOCOL_ERROR
     mailbox.close()
+    peer.close()
+    assert peer.commands()[-1] == b"LOGOUT"
 
 
 @pytest.mark.parametrize(
@@ -897,6 +1054,20 @@ def test_sizes_are_asked_in_batches(peers: Callable[..., ScriptedPeer]) -> None:
     assert sizes == dict.fromkeys(uids, 9)
 
 
+def test_a_size_for_a_message_of_another_batch_is_ignored(
+    peers: Callable[..., ScriptedPeer],
+) -> None:
+    """The server answers the first batch for the message the second one asks about."""
+    extra = b"* 1 FETCH (UID %d RFC822.SIZE 9)\r\n" % (SIZE_BATCH + 1)
+    first = b"* 1 FETCH (UID 1 RFC822.SIZE 8)\r\n" + extra
+    peer = peers(_script((b"FETCH 1,", first)))
+    mailbox = open_mailbox(peer, selected=True)
+    assert mailbox.sizes(range(1, SIZE_BATCH + 2)) == {1: 8}
+    mailbox.close()
+    peer.close()
+    assert b"UID FETCH %d (RFC822.SIZE)" % (SIZE_BATCH + 1) in peer.commands()
+
+
 def test_no_sizes_to_ask_sends_nothing(peers: Callable[..., ScriptedPeer]) -> None:
     peer = peers()
     mailbox = open_mailbox(peer)
@@ -907,21 +1078,11 @@ def test_no_sizes_to_ask_sends_nothing(peers: Callable[..., ScriptedPeer]) -> No
 
 
 def test_a_no_on_a_command_is_a_protocol_error(peers: Callable[..., ScriptedPeer]) -> None:
-    peer = peers(
-        lambda tag, line, _: (
-            refuse(tag, b"try later")
-            if line.startswith(
-                b"UID",
-            )
-            or b"UID" in line
-            else ok(tag)
-        )
-    )
+    peer = peers(_script((b"UID", lambda tag, _: refuse(tag, b"try later"))))
     mailbox = open_mailbox(peer, selected=True)
     for call in (lambda: mailbox.search(None), lambda: mailbox.sizes([1])):
         refused = _refused(call)
-        assert refused.reason is FetchReason.PROTOCOL_ERROR
-        assert "try later" in refused.detail
+        assert str(refused) == "protocol_error: try later"
     mailbox.close()
 
 
@@ -935,12 +1096,68 @@ def test_a_message_the_server_does_not_give_is_none(peers: Callable[..., Scripte
         mailbox.close()
 
 
-def test_close_sends_logout_and_ignores_its_failure(peers: Callable[..., ScriptedPeer]) -> None:
+def test_close_after_the_server_left_drops_the_socket(peers: Callable[..., ScriptedPeer]) -> None:
     peer = peers()
     mailbox = open_mailbox(peer)
     peer.hang_up()  # the server leaves before the goodbye
     mailbox.close()  # must not raise
+    assert peer.client.fileno() == -1
     mailbox.close()  # and again, on a connection that is already gone
+
+
+@pytest.mark.parametrize(
+    "raised",
+    [
+        OSError("lost"),
+        ValueError("too many digits"),
+        imaplib.IMAP4.error("BAD"),
+        imaplib.IMAP4.abort("EOF"),
+        FetchRefused(FetchReason.DEADLINE_EXCEEDED),
+    ],
+    ids=["socket", "value", "error", "abort", "deadline"],
+)
+def test_a_goodbye_that_fails_is_ignored_and_the_socket_is_dropped(
+    peers: Callable[..., ScriptedPeer], monkeypatch: pytest.MonkeyPatch, raised: BaseException
+) -> None:
+    peer = peers()
+    mailbox = open_mailbox(peer)
+    said: list[str] = []
+
+    def logout() -> None:
+        said.append("LOGOUT")
+        raise raised
+
+    monkeypatch.setattr(mailbox._connection, "logout", logout)
+    mailbox.close()
+    assert said == ["LOGOUT"]
+    assert peer.client.fileno() == -1
+
+
+def test_a_connection_in_an_unknown_state_is_dropped_with_no_goodbye(
+    peers: Callable[..., ScriptedPeer],
+) -> None:
+    peer = peers(_script((b"UID SEARCH", lambda tag, p: p.send(b"not IMAP\r\n") or None)))
+    mailbox = open_mailbox(peer, selected=True)
+    refused = _refused(lambda: mailbox.search(None))
+    mailbox.close()
+    assert peer.client.fileno() == -1
+    peer.close()
+    assert peer.commands()[-1].startswith(b"UID SEARCH")
+    # A search that fails for another reason than its length is not "too many matches".
+    assert refused.reason is FetchReason.PROTOCOL_ERROR
+
+
+def test_a_bug_during_a_command_is_not_dressed_up_as_a_refusal(
+    peers: Callable[..., ScriptedPeer], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    mailbox = open_mailbox(peers(), selected=True)
+
+    def broken(*_args: object) -> None:
+        raise RuntimeError("a bug")
+
+    monkeypatch.setattr(mailbox._connection, "uid", broken)
+    with pytest.raises(RuntimeError, match=r"^a bug$"):
+        mailbox.search(None)
 
 
 def test_a_server_error_line_with_control_characters_comes_out_clean(
@@ -948,10 +1165,9 @@ def test_a_server_error_line_with_control_characters_comes_out_clean(
 ) -> None:
     hostile = b"\x01\x1b[31m" + b"A" * 600 + b"\x07"
     peer = peers(_script((b"UID SEARCH", lambda tag, _: refuse(tag, hostile))))
-    mailbox = open_mailbox(peer)
+    mailbox = open_mailbox(peer, selected=True)
     refused = _refused(lambda: mailbox.search(None))
-    assert len(refused.detail) <= DETAIL_LIMIT
-    assert not set(refused.detail) & {"\x01", "\x1b", "\x07"}
+    assert refused.detail == "[31m" + "A" * (DETAIL_LIMIT - 4)
     mailbox.close()
 
 
@@ -990,7 +1206,7 @@ def test_a_literal_over_the_limit_is_refused_before_any_of_it_is_read(
     peers: Callable[..., ScriptedPeer], monkeypatch: pytest.MonkeyPatch
 ) -> None:
     peer = peers()
-    connection = PairedImap(peer.client, clock=ManualClock(), deadline=_FAR)
+    connection = peer.connect()
 
     def never(self: object) -> bool:
         raise AssertionError("the socket was read for a literal the bounds should have refused")
@@ -1003,18 +1219,32 @@ def test_a_literal_over_the_limit_is_refused_before_any_of_it_is_read(
 
 def test_a_literal_within_the_limit_is_read_whole(peers: Callable[..., ScriptedPeer]) -> None:
     peer = peers()
-    connection = PairedImap(peer.client, clock=ManualClock(), deadline=_FAR)
+    connection = peer.connect()
     body = bytes(range(256)) * 600  # 153,600 bytes: three slices
     connection.max_literal = len(body)
     peer.send(body)
     assert connection.read(len(body)) == body
 
 
+def test_a_literal_is_handed_over_once(peers: Callable[..., ScriptedPeer]) -> None:
+    """What was read leaves the buffer; what came with it stays for the next read."""
+    peer = peers()
+    connection = peer.connect()
+    peer.send(b"abcdef* 1 EXISTS\r\n")
+    assert connection.read(3) == b"abc"
+    assert connection.read(3) == b"def"
+    assert connection.readline() == b"* 1 EXISTS\r\n"
+    assert connection.pending == b""
+
+
 def test_a_literal_cut_short_by_the_server_returns_what_arrived(
     peers: Callable[..., ScriptedPeer],
 ) -> None:
     peer = peers()
-    connection = PairedImap(peer.client, clock=ManualClock(), deadline=_FAR)
+    # The clock moves at each receive: one that takes the end for silence meets the deadline.
+    clock = _Ticking()
+    connection = peer.connect(clock=clock, deadline=50.0)
+    clock.step = 1.0
     connection.max_literal = 1000
     peer.send(b"abc")
     peer.hang_up()
@@ -1066,6 +1296,55 @@ def test_a_literal_of_exactly_the_cap_plus_one_is_accepted(
     mailbox.close()
 
 
+def test_the_greeting_and_the_first_answer_share_the_budget_of_one_command(
+    peers: Callable[..., ScriptedPeer],
+) -> None:
+    peer = peers()
+    connection = peer.connect()
+    tag = peer.received[0].partition(b" ")[0]
+    read = b"* OK ready\r\n" + b"* CAPABILITY IMAP4rev1\r\n" + ok(tag)
+    assert connection.budget == 65_536 + 4_000_000 - len(read)
+
+
+@pytest.mark.parametrize(
+    ("literal", "budget"), [(65_536, 4_065_536), (101, 4_000_101)], ids=["other", "message"]
+)
+def test_a_command_starts_with_the_literal_it_may_ask_for_and_four_lines_more(
+    peers: Callable[..., ScriptedPeer], literal: int, budget: int
+) -> None:
+    connection = peers().connect()
+    connection.max_literal = literal
+    connection.begin()
+    assert connection.budget == budget
+    connection.begin()  # not the sum of the two
+    assert connection.budget == budget
+
+
+def test_the_last_byte_of_the_budget_may_be_read(peers: Callable[..., ScriptedPeer]) -> None:
+    peer = peers()
+    connection = peer.connect()
+    connection.budget = 10
+    peer.send(b"mmmm* OK\r\nx")
+    assert connection.read(4) == b"mmmm"
+    assert connection.readline() == b"* OK\r\n"
+    assert connection.budget == 0
+    with pytest.raises(
+        imaplib.IMAP4.abort, match=r"^the server sent more than one command may read$"
+    ):
+        connection.read(1)
+
+
+def test_a_server_that_never_stops_greeting_is_cut(
+    peers: Callable[..., ScriptedPeer], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Before there is a command, the budget is the one the connection starts with."""
+    monkeypatch.setattr(imap, "LITERAL_OTHER", 0)
+    monkeypatch.setattr(imap, "_COMMAND_BYTES", 1000)
+    peer = peers(capabilities=b"X" * 1000)
+    with pytest.raises(imaplib.IMAP4.abort, match="the server sent more than one command may read"):
+        peer.connect()
+
+
 def test_a_server_that_never_stops_answering_one_command_is_cut(
     peers: Callable[..., ScriptedPeer], monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -1075,7 +1354,9 @@ def test_a_server_that_never_stops_answering_one_command_is_cut(
     chatter = b"* OK " + b"x" * 45 + b"\r\n"
     peer = peers(_script((b"EXAMINE", chatter * 30)))
     mailbox = open_mailbox(peer)
-    assert _refused(lambda: mailbox.select("INBOX")).reason is FetchReason.PROTOCOL_ERROR
+    assert str(_refused(lambda: mailbox.select("INBOX"))) == (
+        "protocol_error: command: EXAMINE => the server sent more than one command may read"
+    )
 
 
 def test_two_literals_within_the_cap_but_over_the_budget_are_cut(
@@ -1119,7 +1400,7 @@ def test_a_silent_server_ends_in_timeout(
 ) -> None:
     monkeypatch.setattr(imap, "SOCKET_TIMEOUT", 0.3)
     peer = peers(_script((b"UID SEARCH", lambda tag, _: None)))
-    mailbox = open_mailbox(peer, selected=True)
+    mailbox = open_mailbox(peer, selected=True, deadline=5.0)
     assert _refused(lambda: mailbox.search(None)).reason is FetchReason.TIMEOUT
     mailbox.close()
 
@@ -1130,7 +1411,7 @@ def test_a_literal_that_never_ends_ends_in_timeout(
     monkeypatch.setattr(imap, "SOCKET_TIMEOUT", 0.3)
     start = b"* 1 FETCH (UID 3 BODY[]<0> {100}\r\n" + b"m" * 10
     peer = peers(_script((b"BODY.PEEK", lambda tag, p: p.send(start) or None)))
-    mailbox = open_mailbox(peer, selected=True)
+    mailbox = open_mailbox(peer, selected=True, deadline=5.0)
     assert _refused(lambda: mailbox.message(3, 100)).reason is FetchReason.TIMEOUT
     mailbox.close()
 
@@ -1162,7 +1443,7 @@ def test_a_line_that_arrives_slowly_stops_at_the_deadline(
     monkeypatch.setattr(imap, "SOCKET_TIMEOUT", 0.3)
     clock = _Ticking()
     peer = peers()
-    connection = PairedImap(peer.client, clock=clock, deadline=50.0)
+    connection = peer.connect(clock=clock, deadline=50.0)
     clock.step = 60.0
     peer.send(b"* OK the first part of a line")
     with pytest.raises(FetchRefused) as refused:
@@ -1177,7 +1458,7 @@ def test_a_literal_that_arrives_slowly_stops_at_the_deadline(
     monkeypatch.setattr(imap, "SOCKET_TIMEOUT", 0.3)
     clock = _Ticking()
     peer = peers()
-    connection = PairedImap(peer.client, clock=clock, deadline=50.0)
+    connection = peer.connect(clock=clock, deadline=50.0)
     connection.max_literal = 1000
     clock.step = 60.0
     peer.send(b"m" * 10)
@@ -1186,11 +1467,99 @@ def test_a_literal_that_arrives_slowly_stops_at_the_deadline(
     assert refused.value.reason is FetchReason.DEADLINE_EXCEEDED
 
 
+class _Scanned(bytearray):
+    """A buffer that records where each search for a line break starts."""
+
+    def __init__(self) -> None:
+        """Start empty, with no search."""
+        super().__init__()
+        self.starts: list[int] = []
+
+    def find(self, sub: Any, start: Any = None, end: Any = None, /) -> int:
+        """
+        Search, and record the start.
+
+        Args:
+            sub (Any): What to look for.
+            start (Any, optional): Where to start. Default: the beginning.
+            end (Any, optional): Where to stop. Default: the end.
+
+        Returns:
+            int: The position, or -1.
+        """
+        self.starts.append(start)
+        return super().find(sub, start, end)
+
+
+def test_each_byte_of_a_line_is_scanned_once(
+    peers: Callable[..., ScriptedPeer], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The search goes on where the last receive ended, at the very byte a line break may be."""
+    connection = peers().connect()
+    parts = [b"* 1 EX", b"ISTS", b"\n* 2"]
+    buffer = _Scanned()
+
+    def receive(self: _Bounds) -> bool:
+        self.pending += parts.pop(0)
+        return True
+
+    monkeypatch.setattr(_Bounds, "_receive", receive)
+    connection.pending = buffer
+    assert connection.readline() == b"* 1 EXISTS\n"
+    assert buffer.starts == [0, 0, 6, 10]
+    assert connection.pending == b"* 2"
+
+
+def test_an_empty_line_ends_at_its_line_break(peers: Callable[..., ScriptedPeer]) -> None:
+    peer = peers()
+    connection = peer.connect()
+    peer.send(b"\n* 1 EXISTS\r\n")
+    assert connection.readline() == b"\n"
+    assert connection.readline() == b"* 1 EXISTS\r\n"
+
+
+def test_a_line_the_server_leaves_unfinished_is_handed_over_once(
+    peers: Callable[..., ScriptedPeer],
+) -> None:
+    """The library refuses a line with no line break; a second read finds the end."""
+    peer = peers()
+    # The clock moves at each receive: one that takes the end for silence meets the deadline.
+    clock = _Ticking()
+    connection = peer.connect(clock=clock, deadline=50.0)
+    clock.step = 1.0
+    peer.send(b"* 1 EXI")
+    peer.hang_up()
+    assert connection.readline() == b"* 1 EXI"
+    assert connection.readline() == b""
+
+
+def test_a_receive_asks_the_socket_for_64_kib(peers: Callable[..., ScriptedPeer]) -> None:
+    connection = peers().connect()
+    asked: list[int] = []
+
+    class Socket:
+        """Stand in for the socket and record what is asked of it."""
+
+        def settimeout(self, seconds: float) -> None:
+            """Ignore the timeout."""
+
+        def recv(self, size: int) -> bytes:
+            """Record the size and give a short line."""
+            asked.append(size)
+            return b"* OK\r\n"
+
+    real, connection.sock = connection.sock, Socket()  # type: ignore[assignment]  # a stand-in
+    line = connection.readline()
+    connection.sock = real
+    assert line == b"* OK\r\n"
+    assert asked == [65_536]
+
+
 def test_lines_split_over_many_receives_are_read_whole(
     peers: Callable[..., ScriptedPeer],
 ) -> None:
     peer = peers()
-    connection = PairedImap(peer.client, clock=ManualClock(), deadline=_FAR)
+    connection = peer.connect()
     for part in (b"* 1 EXISTS", b" and more", b"\r\n* 2 EXISTS\r\n"):
         peer.send(part)
     assert connection.readline() == b"* 1 EXISTS and more\r\n"
@@ -1243,18 +1612,29 @@ def test_a_line_of_exactly_the_limit_with_no_line_break_is_too_long(
     peers: Callable[..., ScriptedPeer],
 ) -> None:
     peer = peers()
-    connection = PairedImap(peer.client, clock=ManualClock(), deadline=_FAR)
+    connection = peer.connect()
+    assert not connection.overlong
     _send_in_background(peer, b"x" * LINE_LIMIT)
-    with pytest.raises(_LineTooLong):
+    with pytest.raises(_LineTooLong, match=r"^a line of more than 1000000 bytes$"):
         connection.readline()
     assert connection.overlong
+
+
+def test_a_line_one_byte_over_the_limit_is_too_long_even_when_it_is_all_there(
+    peers: Callable[..., ScriptedPeer],
+) -> None:
+    """One receive may bring the end of the line and its line break past the limit together."""
+    connection = peers().connect()
+    connection.pending += b"x" * (LINE_LIMIT - 1) + b"\r\n"
+    with pytest.raises(_LineTooLong):
+        connection.readline()
 
 
 def test_a_line_of_exactly_the_limit_with_its_line_break_is_fine(
     peers: Callable[..., ScriptedPeer],
 ) -> None:
     peer = peers()
-    connection = PairedImap(peer.client, clock=ManualClock(), deadline=_FAR)
+    connection = peer.connect()
     line = b"x" * (LINE_LIMIT - 2) + b"\r\n"
     _send_in_background(peer, line)
     assert connection.readline() == line
@@ -1296,13 +1676,17 @@ def test_the_socket_timeout_is_the_time_left_when_that_is_less(
 ) -> None:
     clock = ManualClock()
     peer = peers()
-    connection = PairedImap(peer.client, clock=clock, deadline=100.0)
+    connection = peer.connect(clock=clock, deadline=100.0)
     clock.now = 98.0
     connection._arm()
     assert connection.sock.gettimeout() == pytest.approx(2.0)
     clock.now = 0.0
     connection._arm()
     assert connection.sock.gettimeout() == imap.SOCKET_TIMEOUT
+    clock.now = 100.0  # nothing is left: a timeout of zero would be a socket that does not wait
+    with pytest.raises(FetchRefused) as refused:
+        connection._arm()
+    assert refused.value.reason is FetchReason.DEADLINE_EXCEEDED
 
 
 def test_the_bounds_are_a_mixin_over_the_library_connection() -> None:
