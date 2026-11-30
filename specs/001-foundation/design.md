@@ -72,7 +72,7 @@ One configuration, two callers.
 | 1 | `ruff check .` | whole repo | `[tool.ruff]`, `target-version = "py312"` |
 | 2 | `black --check .` | whole repo | `[tool.black]`, `target-version = ["py312"]` |
 | 3 | `mypy` | `src` (strict) | `[tool.mypy]`, `python_version = "3.12"` |
-| 4 | `pytest --cov` | `tests/` | `[tool.pytest.ini_options]`, `[tool.coverage.*]` |
+| 4 | `pytest --cov` | `tests/` | `[tool.pytest]`, `[tool.coverage.*]` |
 
 `.githooks/pre-commit` runs the four in this order under `set -euo pipefail`, so the first failure
 aborts the commit and the echoed `[pre-commit] <step>...` line before it names the step. The CI

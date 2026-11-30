@@ -486,7 +486,7 @@ _REFUSALS: list[tuple[str | bytes, str]] = [
 @pytest.mark.parametrize(
     ("text", "expected"),
     _REFUSALS,
-    ids=[expected.partition(": ")[0] for _, expected in _REFUSALS],
+    ids=[f"{n} {expected.partition(': ')[0]}" for n, (_, expected) in enumerate(_REFUSALS)],
 )
 def test_each_refusal_says_exactly_this(tmp_path: Path, text: str | bytes, expected: str) -> None:
     """The user reads the detail on the error line, so a refusal is compared whole."""

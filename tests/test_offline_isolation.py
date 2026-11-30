@@ -14,14 +14,16 @@ import json
 import subprocess
 import sys
 from pathlib import Path
+from typing import Any
 
 from tests.cli_helpers import LONG, RecordXml, ReportXml, write_config, write_window
 
 # The modules that mean "this process can reach a mail server".
 _NETWORK = ("imaplib", "mailvigil.fetch.imap")
 
-# Runs the commands given as JSON lists in argv[1:], and prints which network modules were loaded
-# before the first one and after each, as the last line of standard output.
+# Runs the commands given as JSON lists in argv[1:], and prints the exit code of each and which
+# network modules were loaded before the first one and after each, as the last line of standard
+# output.
 _SCRIPT = f"""
 import json, sys
 import mailvigil.cli
@@ -33,18 +35,19 @@ def loaded():
     return [name for name in network if name in sys.modules]
 
 
-report = {{"after_import": loaded(), "after": []}}
+report = {{"after_import": loaded(), "codes": [], "after": []}}
 for text in sys.argv[1:]:
     try:
-        mailvigil.cli.main(json.loads(text))
-    except SystemExit:
-        pass
+        code = mailvigil.cli.main(json.loads(text))
+    except SystemExit as stop:  # how ``argparse`` reports a usage error
+        code = stop.code
+    report["codes"].append(code)
     report["after"].append(loaded())
 print(json.dumps(report))
 """
 
 
-def _run(*commands: list[str]) -> dict[str, list[str]]:
+def _run(*commands: list[str]) -> dict[str, Any]:
     """
     Run the commands one after the other in a fresh isolated interpreter.
 
@@ -52,8 +55,9 @@ def _run(*commands: list[str]) -> dict[str, list[str]]:
         *commands (list[str]): The arguments of each ``main`` call.
 
     Returns:
-        dict[str, list[str]]: The network modules loaded after the import (``after_import``) and
-            after each command (``after``, one entry per command).
+        dict[str, Any]: The exit code of each command (``codes``) and the network modules loaded
+            after the import (``after_import``) and after each command (``after``, one entry per
+            command).
     """
     done = subprocess.run(
         [sys.executable, "-I", "-c", _SCRIPT, *[json.dumps(command) for command in commands]],
@@ -63,7 +67,7 @@ def _run(*commands: list[str]) -> dict[str, list[str]]:
         timeout=60,
     )
     last_line = done.stdout.strip().splitlines()[-1]
-    report: dict[str, list[str]] = json.loads(last_line)
+    report: dict[str, Any] = json.loads(last_line)
     return report
 
 
@@ -74,14 +78,21 @@ def test_importing_the_cli_and_reading_reports_loads_no_network_code(
     folder = write_window(tmp_path / "reports", make_report_xml, make_record_xml, days=LONG)
     config = str(write_config(tmp_path / "config.toml"))
 
-    report = _run(
-        ["summary", str(folder), "--config", config],
-        ["verdict", str(folder), "--config", config],
-        ["verdict", str(folder), "--config", config, "--json"],
-    )
+    given = [str(folder), "--config", config]
+    commands = [
+        ["summary", *given],
+        ["summary", *given, "--json"],
+        ["verdict", *given],
+        ["verdict", *given, "--json"],
+        ["verdict", *given, "--html"],
+        ["verdict", *given, "--lang", "pt-BR"],
+    ]
+    report = _run(*commands)
 
+    # Every command read the reports and answered: one that stopped early would load nothing too.
+    assert report["codes"] == [0] * len(commands)
     assert report["after_import"] == []
-    assert report["after"] == [[], [], []]
+    assert report["after"] == [[]] * len(commands)
 
 
 def test_fetch_loads_the_network_code_only_when_it_runs(tmp_path: Path) -> None:
@@ -103,5 +114,6 @@ def test_fetch_loads_the_network_code_only_when_it_runs(tmp_path: Path) -> None:
 
     report = _run(fetch)
 
+    assert report["codes"] == [2]  # the user name is a usage error; nothing was connected
     assert report["after_import"] == []
     assert sorted(report["after"][0]) == sorted(_NETWORK)

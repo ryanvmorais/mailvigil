@@ -173,9 +173,14 @@ show_missing = true
 skip_covered = true
 
 # --- Tests (pytest) --------------------------------------------------------
-[tool.pytest.ini_options]
-# -ra: summary line for every non-passing test; -q: quiet, the pre-commit prints the whole run.
-addopts = "-ra -q"
+[tool.pytest]
+# Unknown options and markers, an xfail that passes and a repeated parameter id are errors.
+strict = true
+# -ra: summary line for every non-passing test; -q: quiet, the pre-commit prints the whole run;
+# --durations: the slowest tests close every run, so a new slow one is seen.
+addopts = ["-ra", "-q", "--durations=15"]
 testpaths = ["tests"]
+# A warning is a failure: a socket or a file left open, a thread that died, a deprecation.
+filterwarnings = ["error"]
 # Lets tests import helpers from the repository root (tests/ is a plain directory, not installed).
 pythonpath = ["."]
