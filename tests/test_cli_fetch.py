@@ -11,15 +11,17 @@ synthetic ones of ``tests/fetch_helpers.py`` (RNF-06).
 from __future__ import annotations
 
 import getpass
+import io
 import json
-import os
 import re
+import socket
 import sys
 import warnings
 from collections.abc import Callable
 from datetime import date
 from pathlib import Path
 from types import SimpleNamespace
+from typing import Any
 
 import pytest
 from tests.fetch_helpers import TEST_CA_PEM, FakeMailbox, build_message
@@ -29,7 +31,13 @@ from mailvigil import cli_fetch
 from mailvigil.cli import EXIT_INTERNAL, EXIT_OK, EXIT_REFUSED, EXIT_USAGE, main
 from mailvigil.fetch import imap as fetch_imap
 from mailvigil.fetch.errors import FetchReason, FetchRefused
-from mailvigil.fetch.model import DEADLINE_SECONDS, MAX_LIMIT, MAX_MESSAGE_BYTES
+from mailvigil.fetch.model import (
+    DEADLINE_SECONDS,
+    MAX_LIMIT,
+    MAX_MESSAGE_BYTES,
+    FetchOutcome,
+)
+from mailvigil.fetch.store import tag_of
 
 # The password of every test; it is searched for in everything the command prints.
 CANARY = "canary-Pa55-w0rd"
@@ -227,14 +235,17 @@ def _numbers(out: str) -> dict[str, int]:
 
 def _usage_error(argv: list[str], capsys: pytest.CaptureFixture[str]) -> str:
     """
-    Run a command that argparse refuses and return what it said.
+    Run a command that argparse refuses and return why.
+
+    The usage line before the reason lists every option, so a test that looked for an option in the
+    whole text would find it whatever the reason was.
 
     Args:
         argv (list[str]): The arguments.
         capsys (pytest.CaptureFixture[str]): The capture.
 
     Returns:
-        str: Standard error, which holds the usage line and the reason.
+        str: The reason: the last line of standard error, after ``error: ``.
     """
     with pytest.raises(SystemExit) as exit_info:
         main(argv)
@@ -242,7 +253,10 @@ def _usage_error(argv: list[str], capsys: pytest.CaptureFixture[str]) -> str:
     assert exit_info.value.code == EXIT_USAGE
     assert captured.out == ""
     assert CANARY not in captured.err
-    return captured.err
+    program, found, reason = captured.err.splitlines()[-1].partition(": error: ")
+    assert found
+    assert program in ("mailvigil", "mailvigil fetch")
+    return reason
 
 
 def _saved(tmp_path: Path) -> list[Path]:
@@ -290,21 +304,91 @@ def test_new_messages_are_saved_and_counted(
 
 
 def test_the_connection_gets_the_arguments_the_user_gave(
-    tmp_path: Path, password_file: Path, connect: _Connect, capsys: pytest.CaptureFixture[str]
+    tmp_path: Path,
+    password_file: Path,
+    connect: _Connect,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
 ) -> None:
-    """Host, default port, user, the password from the file and a deadline from the clock."""
+    """Host, default port, user, the password from the file, the clock and its deadline."""
+    monkeypatch.setattr(cli_fetch, "time", SimpleNamespace(monotonic=_stopped_clock))
+
     _run(_args(tmp_path, password_file), capsys)
 
-    (call,) = connect.calls
-    assert call["host"] == _HOST
-    assert call["port"] == 993
-    assert call["user"] == "reports"
-    assert call["password"] == CANARY
-    clock = call["clock"]
-    assert callable(clock)
-    assert isinstance(call["deadline"], float)
-    # A tolerance for float rounding: with a coarse clock, (x + 1800) - x is a few ulps over 1800.
-    assert 0 < call["deadline"] - clock() <= DEADLINE_SECONDS + 1e-6
+    assert connect.calls == [
+        {
+            "host": _HOST,
+            "port": 993,
+            "user": "reports",
+            "password": CANARY,
+            "clock": _stopped_clock,
+            "deadline": 100.0 + DEADLINE_SECONDS,
+            "cafile": None,
+        }
+    ]
+
+
+def _stopped_clock() -> float:
+    """
+    Stand in for ``time.monotonic``, so a deadline can be compared with its exact value.
+
+    Returns:
+        float: Always the same moment.
+    """
+    return 100.0
+
+
+def test_the_loop_gets_the_same_clock_and_deadline_and_the_defaults(
+    tmp_path: Path,
+    password_file: Path,
+    connect: _Connect,
+    mailbox: FakeMailbox,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """One deadline for the connection and the loop; no ``--since``, and 500 messages at most."""
+    calls: list[tuple[object, ...]] = []
+
+    def loop(*args: object) -> FetchOutcome:
+        """Record the arguments and answer with an outcome of its own."""
+        calls.append(args)
+        return FetchOutcome(matched=1, saved=1, already=0, too_large=0, skipped=0, left=0)
+
+    monkeypatch.setattr(cli_fetch, "time", SimpleNamespace(monotonic=_stopped_clock))
+    monkeypatch.setattr(cli_fetch, "fetch_reports", loop)
+
+    code, out, _err = _run(_args(tmp_path, password_file), capsys)
+
+    assert code == EXIT_OK
+    assert _numbers(out)["Saved"] == 1
+    ((got_mailbox, folder, since, _store, limit, clock, deadline),) = calls
+    assert got_mailbox is mailbox
+    assert (folder, since, limit) == ("INBOX", None, 500)
+    assert (clock, deadline) == (_stopped_clock, 100.0 + DEADLINE_SECONDS)
+
+
+@pytest.mark.parametrize(
+    "other",
+    [["--host", "other.invalid"], ["--user", "someone"], ["--folder", "Other"]],
+    ids=["host", "user", "folder"],
+)
+def test_the_files_of_another_mailbox_have_another_tag(
+    other: list[str],
+    tmp_path: Path,
+    password_file: Path,
+    connect: _Connect,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """The same UIDs of another host, user or folder are new messages, not "already saved"."""
+    _run(_args(tmp_path, password_file), capsys)
+    first = _saved(tmp_path)
+
+    _code, out, _err = _run(_args(tmp_path, password_file, *other), capsys)
+
+    assert all(tag_of(_HOST, "reports", "INBOX") in path.name for path in first)
+    assert _numbers(out)["Saved"] == 2
+    assert _numbers(out)["Already saved"] == 0
+    assert len(_saved(tmp_path)) == 4
 
 
 def test_the_cafile_reaches_the_connection(
@@ -417,9 +501,10 @@ def test_json_holds_no_folder_host_or_user(
     """The document is numbers: what the user typed is not echoed into it."""
     _code, out, _err = _run(_args(tmp_path, password_file, "--json"), capsys)
 
-    assert str(tmp_path) not in out
-    assert _HOST not in out
-    assert "reports" not in json.loads(out)
+    # The values, not the text: JSON writes a Windows path with its backslashes doubled.
+    values = list(json.loads(out).values())
+    assert values[:2] == [1, "fetch"]
+    assert [type(value) for value in values[2:]] == [int] * 6
 
 
 def test_json_and_the_text_report_the_same_numbers(
@@ -555,9 +640,17 @@ def test_a_refusal_in_portuguese_is_ascii(
 # ---------------------------------------------------------------------------
 
 
-@pytest.mark.parametrize("missing", ["--host", "--user", "--to"])
+@pytest.mark.parametrize(
+    ("missing", "reason"),
+    [
+        ("--host", "--host is required (or give host in the [fetch] table of --config)"),
+        ("--user", "--user is required (or give user in the [fetch] table of --config)"),
+        ("--to", "the following arguments are required: --to"),
+    ],
+)
 def test_a_missing_required_option_is_a_usage_error(
     missing: str,
+    reason: str,
     tmp_path: Path,
     password_file: Path,
     connect: _Connect,
@@ -568,48 +661,82 @@ def test_a_missing_required_option_is_a_usage_error(
     at = argv.index(missing)
     del argv[at : at + 2]
 
-    err = _usage_error(argv, capsys)
-
-    assert missing in err
+    assert _usage_error(argv, capsys) == reason
     assert connect.calls == []
 
 
 @pytest.mark.parametrize(
-    ("extra", "word"),
+    ("extra", "reason"),
     [
-        (["--since", "yesterday"], "date"),
-        (["--since", "2026-13-40"], "date"),
-        (["--limit", "0"], "--limit"),
-        (["--limit", str(MAX_LIMIT + 1)], "--limit"),
-        (["--limit", "many"], "--limit"),
-        (["--port", "0"], "--port"),
-        (["--port", "70000"], "--port"),
-        (["--folder", "In\nbox"], "--folder"),
-        (["--folder", ""], "--folder"),
+        (["--since", "yesterday"], "invalid date 'yesterday' (use YYYY-MM-DD)"),
+        (["--since", "2026-13-40"], "invalid date '2026-13-40' (use YYYY-MM-DD)"),
+        (["--since", "2026-10-01T00"], "invalid date '2026-10-01T00' (use YYYY-MM-DD)"),
+        (["--limit", "0"], "0 is not between 1 and 10000"),
+        (["--limit", "10001"], "10001 is not between 1 and 10000"),
+        (["--limit", "many"], "invalid number 'many'"),
+        (["--port", "0"], "0 is not between 1 and 65535"),
+        (["--port", "65536"], "65536 is not between 1 and 65535"),
+        (["--folder", ""], "the folder name is empty or has a control character"),
     ],
+    ids=lambda value: " ".join(value) if isinstance(value, list) else "",
 )
 def test_a_bad_value_is_a_usage_error(
     extra: list[str],
-    word: str,
+    reason: str,
     tmp_path: Path,
     password_file: Path,
     connect: _Connect,
     capsys: pytest.CaptureFixture[str],
 ) -> None:
     """A value out of its range is refused by the parser, before any connection."""
-    err = _usage_error(_args(tmp_path, password_file, *extra), capsys)
+    got = _usage_error(_args(tmp_path, password_file, *extra), capsys)
 
-    assert word in err
+    assert got == f"argument {extra[0]}: {reason}"
     assert connect.calls == []
+
+
+@pytest.mark.parametrize("code", [*range(0x20), 0x7F], ids=hex)
+def test_a_folder_with_a_control_character_is_a_usage_error(
+    code: int,
+    tmp_path: Path,
+    password_file: Path,
+    connect: _Connect,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """Every control character: a line break would start another command on the server."""
+    argv = _args(tmp_path, password_file, "--folder", f"In{chr(code)}box")
+
+    assert _usage_error(argv, capsys) == (
+        "argument --folder: the folder name is empty or has a control character"
+    )
+    assert connect.calls == []
+
+
+@pytest.mark.parametrize("folder", ["In box", "In~box", "Caf\u00e9"], ids=ascii)
+def test_a_folder_with_a_space_or_a_letter_outside_ascii_is_accepted(
+    folder: str,
+    tmp_path: Path,
+    password_file: Path,
+    connect: _Connect,
+    mailbox: FakeMailbox,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """The neighbours of the refused characters reach the mailbox as they were typed."""
+    code, _out, _err = _run(_args(tmp_path, password_file, "--folder", folder), capsys)
+
+    assert code == EXIT_OK
+    assert mailbox.called("select") == [("select", folder)]
 
 
 def test_the_limit_and_the_port_accept_their_edges(
     tmp_path: Path, password_file: Path, connect: _Connect, capsys: pytest.CaptureFixture[str]
 ) -> None:
     """``--limit`` 1 to ``MAX_LIMIT`` and ``--port`` 1 to 65535 are valid."""
-    for extra in (["--limit", str(MAX_LIMIT), "--port", "65535"], ["--limit", "1", "--port", "1"]):
+    assert MAX_LIMIT == 10_000
+    for extra in (["--limit", "10000", "--port", "65535"], ["--limit", "1", "--port", "1"]):
         code, _out, _err = _run(_args(tmp_path, password_file, *extra), capsys)
         assert code == EXIT_OK
+    assert [call["port"] for call in connect.calls] == [65535, 1]
 
 
 def test_a_user_that_is_not_printable_ascii_is_a_usage_error(
@@ -621,12 +748,27 @@ def test_a_user_that_is_not_printable_ascii_is_a_usage_error(
     """The adapter raises ``ValueError`` for the user; the command turns it into exit 2."""
     connect.error = ValueError("the user name is empty or has a control character")
 
-    err = _usage_error(_args(tmp_path, password_file), capsys)
+    assert _usage_error(_args(tmp_path, password_file), capsys) == (
+        "argument --user: the user name is empty or has a control character"
+    )
 
-    assert "--user" in err
 
-
-@pytest.mark.parametrize("host", ["", " ", "mail .invalid", "mail\n.invalid"])
+@pytest.mark.parametrize(
+    "host",
+    [
+        "",
+        " ",
+        "mail .invalid",
+        "mail\n.invalid",
+        "mail\u3000.invalid",
+        # Not spaces: only the rule on dropped characters refuses these.
+        "mail\x00.invalid",
+        "mail\x7f.invalid",
+        "mail\u200b.invalid",
+        "mail\u202e.invalid",
+    ],
+    ids=ascii,
+)
 def test_an_empty_or_spaced_host_is_a_usage_error(
     host: str,
     tmp_path: Path,
@@ -638,23 +780,54 @@ def test_an_empty_or_spaced_host_is_a_usage_error(
     argv = _args(tmp_path, password_file)
     argv[argv.index("--host") + 1] = host
 
-    err = _usage_error(argv, capsys)
-
-    assert "--host" in err
-    assert "--user" not in err
+    assert _usage_error(argv, capsys) == (
+        "argument --host: the server name is empty or has a space or control character"
+    )
     assert connect.calls == []
 
 
+@pytest.fixture
+def opened(monkeypatch: pytest.MonkeyPatch) -> list[object]:
+    """
+    Record every attempt to reach a server, and refuse it.
+
+    Args:
+        monkeypatch (pytest.MonkeyPatch): Used to replace the name lookup and the socket.
+
+    Returns:
+        list[object]: What was asked for, one entry per attempt.
+    """
+    attempts: list[object] = []
+
+    def refuse(*args: object, **_kwargs: object) -> object:
+        """Record the attempt and fail as a machine without a network does."""
+        attempts.append(args)
+        raise OSError("no network in a test")
+
+    monkeypatch.setattr(socket, "getaddrinfo", refuse)
+    monkeypatch.setattr(socket, "create_connection", refuse)
+    return attempts
+
+
 def test_the_real_connect_refuses_a_bad_user_before_any_connection(
-    tmp_path: Path, password_file: Path, capsys: pytest.CaptureFixture[str]
+    tmp_path: Path,
+    password_file: Path,
+    opened: list[object],
+    capsys: pytest.CaptureFixture[str],
 ) -> None:
     """Without the stand-in: a user with a line break ends in exit 2 and opens no socket."""
     argv = _args(tmp_path, password_file)
+    # The control: with a good user the same run does try to reach the server.
+    code, _out, err = _run(argv, capsys)
+    assert code == EXIT_REFUSED
+    assert err.startswith("mailvigil: could not reach the server")
+    assert len(opened) == 1
     argv[argv.index("--user") + 1] = "re\nports"
 
-    err = _usage_error(argv, capsys)
+    reason = _usage_error(argv, capsys)
 
-    assert "--user" in err
+    assert reason.startswith("argument --user: ")
+    assert len(opened) == 1
 
 
 def test_no_terminal_and_no_password_file_is_a_usage_error(
@@ -667,9 +840,9 @@ def test_no_terminal_and_no_password_file_is_a_usage_error(
     monkeypatch.setattr(sys.stdin, "isatty", lambda: False)
     monkeypatch.setattr(getpass, "getpass", _forbidden)
 
-    err = _usage_error(_args(tmp_path, None), capsys)
-
-    assert "--password-file" in err
+    assert _usage_error(_args(tmp_path, None), capsys) == (
+        "no terminal: give the password in a file with --password-file"
+    )
     assert connect.calls == []
 
 
@@ -688,9 +861,14 @@ def test_a_prompt_that_would_echo_the_password_is_refused(
     monkeypatch.setattr(sys.stdin, "isatty", lambda: True)
     monkeypatch.setattr(getpass, "getpass", echoing)
 
-    err = _usage_error(_args(tmp_path, None), capsys)
+    # The suite turns every warning into an error, which would do the work of the command here.
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        reason = _usage_error(_args(tmp_path, None), capsys)
 
-    assert "--password-file" in err
+    assert reason == (
+        "the terminal cannot hide the password: give it in a file with --password-file"
+    )
     assert connect.calls == []
 
 
@@ -786,12 +964,12 @@ def test_spaces_inside_the_password_are_kept(
 ) -> None:
     """Only the line end is removed, so a password with spaces arrives whole."""
     path = tmp_path / "pw.txt"
-    path.write_text("a b c \n", encoding="ascii")
+    path.write_bytes(b" a b c \r\r\n")
     path.chmod(0o600)
 
     _run(_args(tmp_path, path), capsys)
 
-    assert connect.calls[0]["password"] == "a b c "
+    assert connect.calls[0]["password"] == " a b c \r"
 
 
 @pytest.mark.parametrize("content", [b"", b"\n", b"\r\n", b"\nsecret\n"], ids=repr)
@@ -835,23 +1013,63 @@ def test_a_folder_as_password_file_is_a_refusal(
     assert err == "mailvigil: could not read a password from the file\n"
 
 
+@pytest.mark.parametrize("ending", [b"", b"\n"], ids=["no-newline", "lf"])
 def test_a_first_line_over_four_kib_is_not_a_password(
-    tmp_path: Path, connect: _Connect, capsys: pytest.CaptureFixture[str]
+    ending: bytes, tmp_path: Path, connect: _Connect, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    """A file that is not a password file is refused instead of being sent whole to the server."""
+    """A file that is not a password file is refused; a line of exactly 4 KiB is still one."""
     path = tmp_path / "pw.txt"
-    path.write_bytes(b"x" * 5000 + b"\n")
+    path.write_bytes(b"x" * 4096 + ending)
     path.chmod(0o600)
+    assert _run(_args(tmp_path, path), capsys)[0] == EXIT_OK
+    assert connect.calls[0]["password"] == "x" * 4096
+    path.write_bytes(b"x" * 4097 + ending)
 
     code, _out, err = _run(_args(tmp_path, path), capsys)
 
     assert code == EXIT_REFUSED
     assert err == "mailvigil: could not read a password from the file\n"
-    assert connect.calls == []
+    assert len(connect.calls) == 1
+
+
+def test_only_the_start_of_a_password_file_is_read(
+    tmp_path: Path,
+    connect: _Connect,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """A file of any size costs one byte over the cap: the size asked for is the proof."""
+    sizes: list[int] = []
+
+    class Stream(io.BytesIO):
+        """The opened file, which records how much it is asked for."""
+
+        def read(self, size: int | None = -1, /) -> bytes:
+            """Record the size and read."""
+            sizes.append(-1 if size is None else size)
+            return super().read(size)
+
+    path = tmp_path / "pw.txt"
+    path.write_text(CANARY + "\n", encoding="ascii")
+    path.chmod(0o600)
+    real_open = Path.open
+
+    def spy(self: Path, *args: Any, **kwargs: Any) -> Any:
+        """Hand back the recording stream for the password file only."""
+        return Stream(content) if self == path else real_open(self, *args, **kwargs)
+
+    content = path.read_bytes()
+    monkeypatch.setattr(Path, "open", spy)
+
+    code, _out, _err = _run(_args(tmp_path, path), capsys)
+
+    assert code == EXIT_OK
+    assert connect.calls[0]["password"] == CANARY
+    assert sizes == [4097]
 
 
 def test_a_password_with_a_control_character_is_a_refusal(
-    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+    tmp_path: Path, opened: list[object], capsys: pytest.CaptureFixture[str]
 ) -> None:
     """The real ``connect`` refuses it before it opens any connection (exit 1)."""
     path = tmp_path / "pw.txt"
@@ -862,6 +1080,7 @@ def test_a_password_with_a_control_character_is_a_refusal(
 
     assert code == EXIT_REFUSED
     assert err.startswith("mailvigil: the password is empty, has a line break")
+    assert opened == []
 
 
 def test_a_password_outside_ascii_reaches_the_connection(
@@ -892,35 +1111,82 @@ def test_a_file_that_is_not_text_is_a_refusal(
     assert err.startswith("mailvigil: the password is empty, has a line break")
 
 
+def _with_mode(path: Path, mode: int, monkeypatch: pytest.MonkeyPatch) -> None:
+    """
+    Make the command see a file with the given permission bits, on any system.
+
+    Windows reports 0o666 for every file and cannot set the bits, so both the name of the system and
+    the status of this one file are replaced.
+
+    Args:
+        path (Path): The file.
+        mode (int): The permission bits.
+        monkeypatch (pytest.MonkeyPatch): Used to replace them.
+    """
+    real_stat = Path.stat
+
+    def stat(self: Path, *args: Any, **kwargs: Any) -> Any:
+        """Answer for the one file, and ask the system for any other."""
+        if self == path:
+            return SimpleNamespace(st_mode=0o100000 | mode)
+        return real_stat(self, *args, **kwargs)
+
+    monkeypatch.setattr(cli_fetch, "os", SimpleNamespace(name="posix"))
+    monkeypatch.setattr(Path, "stat", stat)
+
+
+@pytest.mark.parametrize("mode", [0o640, 0o620, 0o610, 0o604, 0o602, 0o601, 0o644], ids=oct)
 def test_a_file_others_can_read_adds_a_warning_and_still_works(
+    mode: int,
     tmp_path: Path,
     password_file: Path,
     connect: _Connect,
     monkeypatch: pytest.MonkeyPatch,
     capsys: pytest.CaptureFixture[str],
 ) -> None:
-    """Group or other permission bits: one warning line on standard error, the run goes on."""
-    # Windows reports 0o666 for every file; saying "posix" lets the check run there too.
-    monkeypatch.setattr(cli_fetch, "os", SimpleNamespace(name="posix"))
-    password_file.chmod(0o644)
+    """Any one group or other bit: one warning line on standard error, the run goes on."""
+    _with_mode(password_file, mode, monkeypatch)
 
     code, out, err = _run(_args(tmp_path, password_file), capsys)
 
     assert code == EXIT_OK
-    assert "Saved:" in out
-    assert err.startswith("mailvigil: warning: ")
-    assert "chmod 600" in err
-    assert len(err.splitlines()) == 1
+    assert _numbers(out)["Saved"] == 2
+    assert err == (
+        f"mailvigil: warning: {password_file} can be read by other users; run chmod 600 on it\n"
+    )
 
 
-@pytest.mark.skipif(os.name != "posix", reason="file modes are a POSIX idea")
+@pytest.mark.parametrize("mode", [0o400, 0o600, 0o700], ids=oct)
 def test_a_private_file_adds_no_warning(
-    tmp_path: Path, password_file: Path, connect: _Connect, capsys: pytest.CaptureFixture[str]
+    mode: int,
+    tmp_path: Path,
+    password_file: Path,
+    connect: _Connect,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
 ) -> None:
     """Owner-only permission: standard error stays empty."""
-    _code, _out, err = _run(_args(tmp_path, password_file), capsys)
+    _with_mode(password_file, mode, monkeypatch)
 
-    assert err == ""
+    code, _out, err = _run(_args(tmp_path, password_file), capsys)
+
+    assert (code, err) == (EXIT_OK, "")
+
+
+def test_the_password_file_is_echoed_clean_in_the_warning(
+    tmp_path: Path,
+    connect: _Connect,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """A direction override in the name never reaches the terminal."""
+    path = tmp_path / "pw\u202e.txt"
+    path.write_text(CANARY + "\n", encoding="ascii")
+    _with_mode(path, 0o644, monkeypatch)
+
+    _code, _out, err = _run(_args(tmp_path, path), capsys)
+
+    assert err.startswith(f"mailvigil: warning: {tmp_path / 'pw.txt'} can be read")
 
 
 def test_the_password_is_not_an_option(
@@ -928,8 +1194,8 @@ def test_the_password_is_not_an_option(
 ) -> None:
     """There is no ``--password`` and no ``--insecure``: argparse refuses both."""
     for option in (["--password", "x"], ["--insecure"], ["--no-verify"]):
-        err = _usage_error(_args(tmp_path, password_file, *option), capsys)
-        assert "unrecognized arguments" in err
+        reason = _usage_error(_args(tmp_path, password_file, *option), capsys)
+        assert reason == f"unrecognized arguments: {' '.join(option)}"
 
 
 # ---------------------------------------------------------------------------
@@ -1195,10 +1461,9 @@ def test_a_host_or_user_that_nothing_gives_is_a_usage_error(
     text = f'domain = "example.com"\n[fetch]\n{kept} = "x.invalid"\n'
     argv = _only_to(tmp_path, password_file, "--config", str(_config(tmp_path, text)))
 
-    err = _usage_error(argv, capsys)
-
-    assert f"--{missing} is required" in err
-    assert "[fetch]" in err
+    assert _usage_error(argv, capsys) == (
+        f"--{missing} is required (or give {missing} in the [fetch] table of --config)"
+    )
     assert connect.calls == []
 
 
@@ -1212,9 +1477,7 @@ def test_a_file_in_the_current_folder_is_not_searched_for(
     """Unlike ``summary``, ``fetch`` reads a file only when ``--config`` names it (ADR-12)."""
     (empty_cwd / "mailvigil.toml").write_text(_FILE_FETCH, encoding="utf-8")
 
-    err = _usage_error(_only_to(tmp_path, password_file), capsys)
-
-    assert "--host is required" in err
+    assert _usage_error(_only_to(tmp_path, password_file), capsys).startswith("--host is required")
     assert connect.calls == []
 
 
@@ -1299,12 +1562,13 @@ def test_a_missing_config_file_is_one_line_and_exit_one(
     tmp_path: Path, connect: _Connect, capsys: pytest.CaptureFixture[str]
 ) -> None:
     """An unreadable path is a refusal like for ``summary``, not a traceback."""
-    missing = tmp_path / "absent.toml"
+    # A direction override in the name never reaches the terminal.
+    missing = tmp_path / f"absent{chr(0x202E)}.toml"
 
     code, _out, err = _run(
         _only_to(tmp_path, tmp_path / "unused", "--config", str(missing)), capsys
     )
 
     assert code == EXIT_REFUSED
-    assert err.startswith(f"mailvigil: {missing}: unreadable")
+    assert err.startswith(f"mailvigil: {tmp_path / 'absent.toml'}: unreadable")
     assert connect.calls == []

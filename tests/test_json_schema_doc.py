@@ -214,7 +214,18 @@ def test_every_key_of_the_summaries_envelope_is_documented_in_order() -> None:
 
     _walk(summaries_document(example_summaries(), CONFIG_SOURCE), "summaries", documented, seen)
 
-    assert {"summaries", "summary", "summary.config", "counts"} <= seen
+    # The example has no failing source and no refused file, so the three objects of those are
+    # checked in the one-domain document, above.
+    assert seen == {
+        "summaries",
+        "summary",
+        "summary.config",
+        "summary.reports",
+        "period",
+        "policy",
+        "counts",
+        "sender",
+    }
 
 
 def test_every_key_of_the_verdicts_envelope_is_documented_in_order() -> None:
@@ -224,7 +235,7 @@ def test_every_key_of_the_verdicts_envelope_is_documented_in_order() -> None:
 
     _walk(verdicts_document(example_verdicts()), "verdicts", documented, seen)
 
-    assert {"verdicts", "verdict", "rule", "left_out"} <= seen
+    assert seen == {"verdicts", "verdict", "rule", "source", "note", "left_out"}
 
 
 def test_every_key_of_the_fetch_document_is_documented_in_order() -> None:
@@ -264,9 +275,8 @@ def test_the_page_documents_nothing_the_documents_do_not_use() -> None:
 
 def test_the_exit_code_table_of_the_page_is_the_readme_one() -> None:
     """The page repeats the table of the README; the two must list the same codes."""
-    page = re.findall(r"^\| `(\d)` \|", _page(), re.M)
-    readme = re.findall(
-        r"^\| `(\d)` \|", (_PAGE.parent.parent / "README.md").read_text(encoding="utf-8"), re.M
-    )
+    row = re.compile(r"^\| `(\d+)` \|", re.M)
+    page = row.findall(_page())
+    readme = row.findall((_PAGE.parent.parent / "README.md").read_text(encoding="utf-8"))
 
-    assert page == readme == ["0", "1", "2", "3", "4"]
+    assert page == readme == ["0", "1", "2", "3", "4", "70", "130", "141"]

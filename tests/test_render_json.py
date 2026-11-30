@@ -13,10 +13,11 @@ from __future__ import annotations
 
 import dataclasses
 import json
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, date, datetime, timedelta
 from itertools import permutations
 from pathlib import Path
 from types import MappingProxyType
+from typing import Any
 
 import pytest
 
@@ -43,7 +44,17 @@ from mailvigil.summary import (
     WithoutReporter,
     summarize,
 )
-from mailvigil.verdict import Answer, Note, NoteKind, RuleId, Verdict, judge
+from mailvigil.verdict import (
+    Answer,
+    LeftOut,
+    Note,
+    NoteKind,
+    Rule,
+    RuleId,
+    RuleKind,
+    Verdict,
+    judge,
+)
 
 # ---------------------------------------------------------------------------
 # Builders
@@ -400,6 +411,126 @@ def test_the_duplicates_and_the_other_domain_are_integers() -> None:
     assert document["other_domain"] == 1
 
 
+def test_every_field_of_a_summary_reaches_its_own_key() -> None:
+    """No two values are alike, so a key that read its neighbour would be seen."""
+    period = Period(
+        begin=_FIRST_DAY,
+        end=_FIRST_DAY + timedelta(days=9),
+        first_day=date(2026, 9, 1),
+        last_day=date(2026, 9, 9),
+        days_spanned=9,
+        days_with_reports=8,
+    )
+    row = SenderRow(
+        Outcome.KNOWN,
+        service="Example Mailer",
+        source_ip=_KNOWN_IP,
+        selectors=("s1", "s2"),
+        counts=Counts(ok=11, dkim_only=12, spf_only=13, failing=14),
+        spf_domains=("a.example.com",),
+    )
+    failing = FailingSource(
+        Outcome.UNKNOWN,
+        _OTHER_IP,
+        15,
+        service="Example Relay",
+        selectors=("s3", "s4"),
+        dkim=("fail", "temperror"),
+        spf=("softfail",),
+        override_reasons=("forwarded", "local_policy"),
+        spf_domains=("b.example.com",),
+    )
+    summary = Summary(
+        domain="example.com",
+        selectors_configured=21,
+        spf_domains_configured=22,
+        ip_ranges_configured=23,
+        reports=24,
+        reporters=25,
+        period=period,
+        policy=PolicyPublished(
+            domain="example.com", p="quarantine", sp="reject", np="none", pct=26
+        ),
+        earlier_p=("none", "reject"),
+        totals=Counts(ok=31, dkim_only=32, spf_only=33, failing=34),
+        recognized_messages=35,
+        senders=(row,),
+        failing=(failing,),
+        skipped=(SkippedFile(Path("a.xml"), Reason.MALFORMED_XML, "", "#3"),),
+        skipped_by_reason=((Reason.MALFORMED_XML, 36),),
+        duplicates=37,
+        other_domain=38,
+        passed_over=39,
+    )
+
+    assert roundtrip(summary_document(summary, "mine.toml")) == {
+        "schema_version": 1,
+        "command": "summary",
+        "domain": "example.com",
+        "config": {"source": "mine.toml", "selectors": 21, "spf_domains": 22, "ip_ranges": 23},
+        "reports": {"count": 24, "reporters": 25},
+        "period": {
+            "first_day": "2026-09-01",
+            "last_day": "2026-09-09",
+            "days_spanned": 9,
+            "days_with_reports": 8,
+        },
+        "policy": {"p": "quarantine", "sp": "reject", "np": "none", "pct": 26},
+        "earlier_p": ["none", "reject"],
+        "totals": {"ok": 31, "dkim_only": 32, "spf_only": 33, "failing": 34, "total": 130},
+        "recognized_messages": 35,
+        "senders": [
+            {
+                "outcome": "known",
+                "service": "Example Mailer",
+                "source_ip": _KNOWN_IP,
+                "selectors": ["s1", "s2"],
+                "spf_domains": ["a.example.com"],
+                "counts": {"ok": 11, "dkim_only": 12, "spf_only": 13, "failing": 14, "total": 50},
+            }
+        ],
+        "failing": [
+            {
+                "outcome": "unknown",
+                "service": "Example Relay",
+                "source_ip": _OTHER_IP,
+                "messages": 15,
+                "selectors": ["s3", "s4"],
+                "spf_domains": ["b.example.com"],
+                "dkim": ["fail", "temperror"],
+                "spf": ["softfail"],
+                "override_reasons": ["forwarded", "local_policy"],
+            }
+        ],
+        "skipped": [{"name": "a.xml", "part": "#3", "reason": "malformed_xml"}],
+        "skipped_by_reason": [{"reason": "malformed_xml", "count": 36}],
+        "duplicates": 37,
+        "other_domain": 38,
+        "passed_over": 39,
+    }
+
+
+@pytest.mark.parametrize(
+    ("outcome", "word"),
+    [
+        (Outcome.KNOWN, "known"),
+        (Outcome.FOREIGN_DOMAIN, "foreign_domain"),
+        (Outcome.FAILING_SIGNATURE, "failing_signature"),
+        (Outcome.UNKNOWN, "unknown"),
+    ],
+)
+def test_each_outcome_is_written_by_its_own_word(outcome: Outcome, word: str) -> None:
+    """The word comes from the outcome, for a row and for a source, whatever else they carry."""
+    rows = (SenderRow(outcome, service="Example Mailer", counts=Counts(ok=1)),)
+    failing = (source(1, outcome=outcome, service="Example Mailer"),)
+
+    # ``Any``: a value of a document is typed as ``object``.
+    document: Any = roundtrip(summary_document(make_summary(senders=rows, failing=failing), None))
+
+    (sender,), (failed,) = document["senders"], document["failing"]
+    assert (sender["outcome"], failed["outcome"]) == (word, word)
+
+
 # ---------------------------------------------------------------------------
 # The verdict document (RF-02, RF-04)
 # ---------------------------------------------------------------------------
@@ -427,6 +558,55 @@ def test_the_verdict_document_has_its_keys_in_the_documented_order() -> None:
     assert document["domain"] == "example.com"
     assert document["answer"] == "ready"
     assert document["enforcing"] == "none"
+
+
+def test_every_field_of_a_verdict_reaches_its_own_key() -> None:
+    """No two values are alike, and the two lists hold a source of the kind they are named for."""
+    rule = Rule(
+        RuleId.VOLUME, RuleKind.PROBLEM, 41, 42, 43, at_least=False, passed=True, missing=44
+    )
+    verdict = Verdict(
+        domain="example.com",
+        answer=Answer.TOO_EARLY,
+        enforcing="quarantine",
+        rules=(rule,),
+        deciding=RuleId.COVERAGE,
+        recognized_failing=(source(1, messages=45),),
+        unrecognized_failing=(source(2, messages=46),),
+        notes=(Note(NoteKind.STALE, numbers=(47, 48), texts=("", "x")),),
+        left_out=LeftOut(skipped=51, duplicates=52, other_domain=53, passed_over=54),
+    )
+
+    # ``Any``: a value of a document is typed as ``object``.
+    document: Any = roundtrip(verdict_document(verdict))
+
+    (recognized,) = document.pop("recognized_failing")
+    (unrecognized,) = document.pop("unrecognized_failing")
+    assert (recognized["source_ip"], recognized["messages"]) == ("203.0.113.1", 45)
+    assert (unrecognized["source_ip"], unrecognized["messages"]) == ("203.0.113.2", 46)
+    assert document == {
+        "schema_version": 1,
+        "command": "verdict",
+        "domain": "example.com",
+        "answer": "too_early",
+        "enforcing": "quarantine",
+        "deciding": "days_with_report",
+        "rules": [
+            {
+                "id": "messages_seen",
+                "kind": "problem",
+                "measured": 41,
+                "whole": 42,
+                "needed": 43,
+                "unit": "messages",
+                "comparison": "at_most",
+                "passed": True,
+                "missing": 44,
+            }
+        ],
+        "notes": [{"kind": "stale", "numbers": [47, 48], "texts": [None, "x"]}],
+        "left_out": {"skipped": 51, "duplicates": 52, "other_domain": 53, "passed_over": 54},
+    }
 
 
 def test_deciding_is_null_exactly_when_the_answer_is_ready() -> None:
@@ -724,7 +904,7 @@ def test_dumps_refuses_a_value_that_is_not_json() -> None:
 
 def test_the_fetch_document_is_the_six_numbers_in_the_documented_order() -> None:
     """``schema_version`` and ``command`` lead, there is no ``domain`` and no path."""
-    outcome = FetchOutcome(matched=12, saved=9, already=2, too_large=0, skipped=0, left=1)
+    outcome = FetchOutcome(matched=21, saved=6, already=5, too_large=4, skipped=3, left=2)
 
     document = fetch_document(outcome)
 
@@ -740,7 +920,7 @@ def test_the_fetch_document_is_the_six_numbers_in_the_documented_order() -> None
     ]
     assert document["schema_version"] == 1
     assert document["command"] == "fetch"
-    assert [document[key] for key in list(document)[2:]] == [12, 9, 2, 0, 0, 1]
+    assert [document[key] for key in list(document)[2:]] == [21, 6, 5, 4, 3, 2]
 
 
 def test_the_fetch_document_is_ascii_json_that_dumps_cleanly() -> None:

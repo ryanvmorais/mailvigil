@@ -406,6 +406,22 @@ def test_a_domain_the_file_of_one_does_not_name_is_the_mismatch_of_today(
     assert err == f"mailvigil: --domain {_NET} does not match the domain {_COM} of {config}\n"
 
 
+@pytest.mark.parametrize("listed", [[_COM], [_COM, _NET]], ids=["one domain", "two domains"])
+def test_the_path_of_the_file_is_echoed_clean_in_the_refusal(
+    listed: list[str], tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """A direction override in the name of the file never reaches the terminal."""
+    config = write_domains_config(tmp_path / f"c{chr(0x202E)}.toml", listed)
+
+    code, _out, err = run(
+        capsys, "summary", str(tmp_path), "--config", str(config), "--domain", _ORG
+    )
+
+    assert code == 1
+    assert chr(0x202E) not in err
+    assert err.endswith(f" of {tmp_path / 'c.toml'}\n")
+
+
 def test_a_bad_domain_value_is_refused_before_the_file_is_read(
     tmp_path: Path, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
 ) -> None:
