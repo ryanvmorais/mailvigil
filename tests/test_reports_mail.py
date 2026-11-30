@@ -14,11 +14,12 @@ on purpose are lowered with ``monkeypatch`` where the case is about the rule, no
 from __future__ import annotations
 
 import base64
+import email.errors
 import inspect
 import io
 import sys
 import tracemalloc
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator, Mapping
 from email.headerregistry import HeaderRegistry
 from email.message import EmailMessage
 from email.parser import BytesFeedParser
@@ -290,6 +291,20 @@ def test_unknown_suffix_with_a_known_content_type_is_a_candidate() -> None:
     assert [(a.name, a.kind) for a in found] == [("report.bin", "zip")]
 
 
+@pytest.mark.parametrize(
+    "headers",
+    [
+        b'Content-Type: application/zip\nContent-Disposition: inline; filename="report.zip"\n',
+        b'Content-Type: application/octet-stream; name="report.zip"\n',
+    ],
+    ids=["inline", "no disposition"],
+)
+def test_a_named_part_is_a_candidate_without_being_called_an_attachment(headers: bytes) -> None:
+    """The disposition only matters for a part with no name; a named one is judged by the name."""
+    part = headers + b"Content-Transfer-Encoding: base64\n\nUEsFBg==\n"
+    assert [(a.name, a.kind) for a in read_message(_multipart([part]))] == [("report.zip", "zip")]
+
+
 def test_name_decides_over_the_content_type() -> None:
     """``.gz`` with ``application/octet-stream``, the usual case, is a gzip."""
     found = read_message(_mail((_BINARY, "application", "octet-stream", "report.xml.gz")))
@@ -338,6 +353,16 @@ def test_forwarded_message_is_not_entered() -> None:
     outer.add_attachment(b"outer", maintype="application", subtype="zip", filename="outer.zip")
     outer.add_attachment(inner)
     assert [a.name for a in read_message(outer.as_bytes())] == ["outer.zip"]
+
+
+@pytest.mark.parametrize(
+    "content_type", ["message/rfc822", "message/global", "message/delivery-status"]
+)
+def test_no_type_of_message_part_is_entered(content_type: str) -> None:
+    """Every ``message/*`` part holds parts of its own, and none of them is a candidate (ADR-4)."""
+    inner = _ZIP_PART.replace(b"report.zip", b"inner.zip")
+    part = f"Content-Type: {content_type}\n\n".encode() + inner
+    assert [a.name for a in read_message(_multipart([part, _ZIP_PART]))] == ["report.zip"]
 
 
 def test_signed_wrapper_is_read_normally() -> None:
@@ -395,11 +420,12 @@ def test_carriage_return_only_lines_are_counted_too() -> None:
     assert _refusal(b"\r" * (MAX_LINES + 1)) is Reason.MESSAGE_TOO_COMPLEX
 
 
-def test_exactly_the_line_limit_is_parsed(monkeypatch: pytest.MonkeyPatch) -> None:
-    """The limit is "more than": a message of ``MAX_LINES`` lines goes to the parser."""
+@pytest.mark.parametrize("ending", [b"\n", b"\r\n"], ids=["lf", "crlf"])
+def test_exactly_the_line_limit_is_parsed(ending: bytes, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The limit is "more than", and a CRLF is one line end, not two."""
     sizes = _fed(monkeypatch)
-    assert read_message(b"\n" * MAX_LINES) == ()
-    assert sizes
+    assert read_message(ending * MAX_LINES) == ()
+    assert sum(sizes) == len(ending) * MAX_LINES
 
 
 def test_message_over_the_byte_limit_is_refused_before_parsing(
@@ -410,6 +436,9 @@ def test_message_over_the_byte_limit_is_refused_before_parsing(
     monkeypatch.setattr(mail, "MAX_MESSAGE_BYTES", 100)
     assert _refusal(b"x" * 101) is Reason.MESSAGE_TOO_LARGE
     assert sizes == []
+    # Exactly the limit is read, which also shows the spy sees what the parser is fed.
+    assert read_message(b"x" * 100) == ()
+    assert sizes == [100]
 
 
 def test_parts_bomb_is_refused() -> None:
@@ -429,8 +458,10 @@ def test_parts_bomb_stops_the_parser_early(monkeypatch: pytest.MonkeyPatch) -> N
         return original(self, policy)  # type: ignore[arg-type]  # the fake takes ``object``
 
     monkeypatch.setattr(mail._PartCounter, "__call__", counted)
+    sizes = _fed(monkeypatch)
     assert _refusal(_multipart([_EMPTY_PART] * 20000)) is Reason.MESSAGE_TOO_COMPLEX
     assert len(created) == MAX_PARTS + 1
+    assert sizes == [64 * 1024]
 
 
 def test_nesting_past_the_depth_limit_is_refused() -> None:
@@ -530,11 +561,13 @@ def test_no_header_is_parsed_into_a_structured_object(monkeypatch: pytest.Monkey
     [
         "=?x-unknown-charset?q?report.zip?=",
         "=?utf-8?q?report=FF.zip?=",
+        "=?utf-8?b?A?=",
     ],
+    ids=["charset", "bytes", "base64"],
 )
 def test_an_encoded_name_that_does_not_decode_falls_back_to_the_content_type(word: str) -> None:
     """
-    A name with a charset Python lacks, or bytes its charset refuses, is kept as written.
+    A name with a charset Python lacks, bytes its charset refuses or base64 cut short stays as is.
 
     The part is still a report by its content type, and the message is not refused for one name.
     """
@@ -567,38 +600,67 @@ def test_a_deeply_nested_header_is_read_without_descending_into_it() -> None:
         sys.setrecursionlimit(previous)
 
 
-def test_parser_failure_is_a_malformed_message(monkeypatch: pytest.MonkeyPatch) -> None:
-    """Whatever the ``email`` package raises of its own is ``malformed_message``."""
+@pytest.mark.parametrize(
+    "error", [email.errors.MessageParseError, ValueError, LookupError, RecursionError]
+)
+def test_parser_failure_is_a_malformed_message(
+    error: type[Exception], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Whatever the ``email`` package raises of its own is ``malformed_message``, by name only."""
 
     def broken(self: mail._PartCounter, policy: object) -> EmailMessage:
-        raise ValueError("boom")
+        raise error("text of the message")
 
     monkeypatch.setattr(mail._PartCounter, "__call__", broken)
-    assert _refusal(_mail((_BINARY, "application", "zip", "r.zip"))) is Reason.MALFORMED_MESSAGE
-
-
-def test_truncated_base64_reaches_the_reader_which_refuses_it() -> None:
-    """The ``email`` package is lenient; the damaged archive is refused where archives are."""
-    encoded = base64.b64encode(_BINARY).decode()[:-7]
-    part = (
-        b"Content-Type: application/zip\nContent-Disposition: attachment; filename=r.zip\n"
-        b"Content-Transfer-Encoding: base64\n\n" + encoded.encode() + b"\n"
-    )
-    (attachment,) = read_message(_multipart([part]))
     with pytest.raises(ReportRefused) as caught:
-        read_xml_bytes(attachment.data, attachment.kind)
+        read_message(b"Subject: hello\n\nJust text.\n")
+    assert caught.value.reason is Reason.MALFORMED_MESSAGE
+    assert caught.value.detail == error.__name__
+
+
+def _zip_part(encoding: str, body: bytes) -> bytes:
+    """
+    Build a part that says it is a zip.
+
+    Args:
+        encoding (str): The transfer encoding it declares.
+        body (bytes): The body as it travels.
+
+    Returns:
+        bytes: The part.
+    """
+    head = (
+        "Content-Type: application/zip\nContent-Disposition: attachment; filename=r.zip\n"
+        f"Content-Transfer-Encoding: {encoding}\n\n"
+    )
+    return head.encode("ascii") + body + b"\n"
+
+
+def test_truncated_base64_reaches_the_reader_which_refuses_it(
+    make_zip: Callable[[Mapping[str, bytes]], bytes],
+) -> None:
+    """The ``email`` package is lenient; the damaged archive is refused where archives are."""
+    encoded = base64.b64encode(make_zip({"r.xml": _XML}))
+    (whole,) = read_message(_multipart([_zip_part("base64", encoded)]))
+    (cut,) = read_message(_multipart([_zip_part("base64", encoded[:-7])]))
+    # Whole, the same archive reads, so the cut is what the refusal is about.
+    assert read_xml_bytes(whole.data, whole.kind) == _XML
+    with pytest.raises(ReportRefused) as caught:
+        read_xml_bytes(cut.data, cut.kind)
     assert caught.value.reason is Reason.NOT_AN_ARCHIVE
 
 
-def test_unknown_transfer_encoding_reaches_the_reader_which_refuses_it() -> None:
+def test_unknown_transfer_encoding_reaches_the_reader_which_refuses_it(
+    make_zip: Callable[[Mapping[str, bytes]], bytes],
+) -> None:
     """An encoding nobody knows leaves the text as it is, and the reader refuses it."""
-    part = (
-        b"Content-Type: application/zip\nContent-Disposition: attachment; filename=r.zip\n"
-        b"Content-Transfer-Encoding: x-unheard-of\n\nnot a zip at all\n"
-    )
-    (attachment,) = read_message(_multipart([part]))
+    encoded = base64.b64encode(make_zip({"r.xml": _XML}))
+    (known,) = read_message(_multipart([_zip_part("base64", encoded)]))
+    (unknown,) = read_message(_multipart([_zip_part("x-unheard-of", encoded)]))
+    assert read_xml_bytes(known.data, known.kind) == _XML
+    assert unknown.data.strip() == encoded
     with pytest.raises(ReportRefused) as caught:
-        read_xml_bytes(attachment.data, attachment.kind)
+        read_xml_bytes(unknown.data, unknown.kind)
     assert caught.value.reason is Reason.NOT_AN_ARCHIVE
 
 
@@ -674,12 +736,44 @@ def test_file_that_grows_after_the_stat_is_still_refused(
     assert caught.value.reason is Reason.MESSAGE_TOO_LARGE
 
 
+def test_the_read_of_a_file_is_bounded(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The file is asked for one byte over the limit and no more, whatever its size has become."""
+    monkeypatch.setattr(mail, "MAX_MESSAGE_BYTES", 100)
+    path = tmp_path / "small.eml"
+    path.write_bytes(b"x")
+    asked: list[int] = []
+
+    class _Grown(io.BytesIO):
+        """A file that holds far more than ``stat`` said, and records what is asked of it."""
+
+        def read(self, size: int | None = -1, /) -> bytes:
+            """Remember the size asked for and read as usual."""
+            asked.append(-1 if size is None else size)
+            return super().read(size)
+
+    monkeypatch.setattr(Path, "open", lambda self, mode: _Grown(b"x" * 1000))
+    with pytest.raises(ReportRefused) as caught:
+        read_message_file(path)
+    assert caught.value.reason is Reason.MESSAGE_TOO_LARGE
+    assert caught.value.detail == "grew while being read"
+    assert asked == [101]
+
+
 def test_directory_and_missing_file_are_unreadable(tmp_path: Path) -> None:
-    """Neither a directory nor a file that is not there is read."""
-    for path in (tmp_path, tmp_path / "missing.eml"):
+    """
+    Neither a directory nor a file that is not there is read.
+
+    Opening a directory fails with the same reason, and a pipe would block: only the detail tells
+    that the type was looked at first. Neither detail repeats the path.
+    """
+    for path, detail in (
+        (tmp_path, "not a regular file"),
+        (tmp_path / "missing.eml", "FileNotFoundError"),
+    ):
         with pytest.raises(ReportRefused) as caught:
             read_message_file(path)
         assert caught.value.reason is Reason.UNREADABLE
+        assert caught.value.detail == detail
 
 
 # ---------------------------------------------------------------------------
@@ -717,20 +811,94 @@ def test_text_before_the_first_separator_is_dropped() -> None:
 def test_the_usual_separator_shapes_split(separator: bytes) -> None:
     """The shapes mail clients write all start a message."""
     data = _mailbox(b"Subject: one\n\nx\n", b"Subject: two\n\ny\n", separator=separator)
-    assert [number for number, _ in _split(data)] == [1, 2]
+    assert _split(data) == [
+        (1, b"Subject: one\n\nx\n\n"),
+        (2, b"Subject: two\n\ny\n\n"),
+    ]
 
 
-def test_from_inside_a_body_does_not_split() -> None:
-    """``From me to you`` is text, not a separator."""
-    message = b"Subject: one\n\nFrom me to you\nFrom: not a separator either\nbye\n"
+# Written out, in the order of the pattern: a list taken from the code would lose a word with it.
+_DAYS = ("Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun")
+_MONTHS = ("Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec")
+
+
+@pytest.mark.parametrize(
+    "stamp",
+    [
+        *(f"{day} Oct 28 10:00:00 2025" for day in _DAYS),
+        *(f"Tue {month} 28 10:00:00 2025" for month in _MONTHS),
+        "Tue Oct 01 10:00:00 2025",
+        "Tue Oct 10 10:00:00 2025",
+        "Tue Oct 31 10:00:00 2025",
+        "Tue Oct 28 10:00:00 -0300 2025",
+        "Tue Oct 28 10:00:00 2025  ",
+    ],
+    ids=[*_DAYS, *_MONTHS, "day 01", "day 10", "day 31", "west zone", "trailing spaces"],
+)
+def test_every_date_a_separator_can_carry_splits(stamp: str) -> None:
+    """Each weekday, each month, each tens digit of the day and both signs of the zone."""
+    data = _mailbox(b"a\n", b"b\n", separator=f"From - {stamp}\n".encode())
+    assert _split(data) == [(1, b"a\n\n"), (2, b"b\n\n")]
+
+
+@pytest.mark.parametrize(
+    "line",
+    [
+        b"From me to you",
+        b"From: not a separator either",
+        b"From me to you Tue Oct 28 10:00:00 2025",
+        b"From - Tue Oct 28 10:00:00 2025 and so on",
+        b"From - Tue Oct 48 10:00:00 2025",
+        b"From - Tue Oct 28 100:00:00 2025",
+        b"From - Tue Oct 28 10:00:00 25",
+        b"From - Tue Oct 28 10:00:00 20255",
+        b"From - tue oct 28 10:00:00 2025",
+        b"From - Day Oct 28 10:00:00 2025",
+        b"From - Tue Day 28 10:00:00 2025",
+        b" From - Tue Oct 28 10:00:00 2025",
+    ],
+    ids=[
+        "sentence",
+        "colon",
+        "sender with spaces",
+        "text after",
+        "day 48",
+        "three-digit hour",
+        "short year",
+        "long year",
+        "lower case",
+        "no weekday",
+        "no month",
+        "indented",
+    ],
+)
+def test_a_line_one_step_from_a_separator_does_not_split(line: bytes) -> None:
+    """Text of a body that starts like a separator, or misses its shape in one place, is text."""
+    message = b"Subject: one\n\n" + line + b"\nbye\n"
     assert _split(_mailbox(message)) == [(1, message + b"\n")]
 
 
 def test_line_longer_than_the_read_size_does_not_split() -> None:
-    """A long line is read in pieces; a piece that starts with ``From `` is not a line start."""
-    long_line = b"y" * mail._LINE_READ + _FROM.rstrip(b"\n") + b" tail\n"
-    message = b"Subject: one\n\n" + long_line
+    """A long line is read in pieces; a piece with the shape of a separator is not a line start."""
+    # The second piece is a whole separator line, so only where the line started keeps it text.
+    message = b"Subject: one\n\n" + b"y" * mail._LINE_READ + _FROM
     assert _split(_mailbox(message)) == [(1, message + b"\n")]
+
+
+def test_a_mailbox_is_read_in_bounded_pieces() -> None:
+    """Every read of a line carries the bound, so a line of any length costs the same memory."""
+    asked: list[int] = []
+
+    class _Stream(io.BytesIO):
+        """A mailbox that records the size of each line read."""
+
+        def readline(self, size: int | None = -1, /) -> bytes:
+            """Remember the size asked for and read the line as usual."""
+            asked.append(-1 if size is None else size)
+            return super().readline(size)
+
+    assert len(list(iter_mailbox(_Stream(_mailbox(b"a\n"))))) == 1
+    assert set(asked) == {64 * 1024 + 1}
 
 
 def test_oversized_message_among_good_ones_costs_one_refusal(
@@ -742,6 +910,18 @@ def test_oversized_message_among_good_ones_costs_one_refusal(
     items = _split(_mailbox(b"Subject: a\n\nx\n", big, b"Subject: c\n\nx\n"))
     assert _reasons(items) == [None, Reason.MESSAGE_TOO_LARGE, None]
     assert [number for number, _ in items] == [1, 2, 3]
+
+
+def test_a_mailbox_message_at_the_limit_is_read_and_one_byte_more_is_not(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The limit is "more than", and the line that would pass it is counted before it is stored."""
+    monkeypatch.setattr(mail, "MAX_MESSAGE_BYTES", 200)
+    # ``_mailbox`` ends each message with one more byte, a blank line.
+    exact = b"x" * 99 + b"\n" + b"y" * 98 + b"\n"
+    over = b"x" * 99 + b"\n" + b"y" * 100
+    assert _split(_mailbox(exact)) == [(1, exact + b"\n")]
+    assert _reasons(_split(_mailbox(over))) == [Reason.MESSAGE_TOO_LARGE]
 
 
 def test_mailbox_with_no_separator_is_one_refused_message(
@@ -804,9 +984,10 @@ def test_iter_mailbox_is_lazy() -> None:
 
 def test_limits_are_the_closed_values() -> None:
     """Changing a limit is a spec decision (design table), so the values are pinned."""
-    assert (MAX_MESSAGE_BYTES, MAX_LINES, MAX_PARTS, MAX_DEPTH) == (
+    assert (MAX_MESSAGE_BYTES, MAX_LINES, MAX_PARTS, MAX_DEPTH, MAX_HEADER_CHARS) == (
         8 * 1024 * 1024,
         150_000,
         50,
         10,
+        4 * 1024,
     )

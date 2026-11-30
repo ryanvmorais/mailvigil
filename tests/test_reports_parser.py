@@ -9,12 +9,14 @@ about a bad value also assert that the detail names the field and never echoes t
 
 from __future__ import annotations
 
+import re
 from collections.abc import Callable
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from xml.etree import ElementTree
 
 import pytest
 
+from mailvigil.reports import parser
 from mailvigil.reports.errors import Reason, ReportRefused
 from mailvigil.reports.model import (
     DkimResult,
@@ -24,7 +26,15 @@ from mailvigil.reports.model import (
     Report,
     SpfResult,
 )
-from mailvigil.reports.parser import MAX_COUNT, MAX_TEXT, _clean, _find, _find_all, parse_report
+from mailvigil.reports.parser import (
+    MAX_COUNT,
+    MAX_PERIOD,
+    MAX_TEXT,
+    _clean,
+    _find,
+    _find_all,
+    parse_report,
+)
 
 ReportBuilder = Callable[..., bytes]
 RecordBuilder = Callable[..., str]
@@ -239,6 +249,7 @@ def test_a_document_that_is_not_a_report_is_refused(
         parse_report(make_report_xml(**kwargs))
 
     assert caught.value.reason is Reason.NOT_A_REPORT
+    assert caught.value.detail == "the root element is not feedback"
 
 
 @pytest.mark.parametrize("version", [None, "1.0"], ids=["absent", "1.0"])
@@ -256,6 +267,7 @@ def test_any_other_version_is_refused(make_report_xml: ReportBuilder, version: s
         parse_report(make_report_xml(version=version))
 
     assert caught.value.reason is Reason.UNSUPPORTED_VERSION
+    assert caught.value.detail == "version is not 1.0"
 
 
 def test_missing_report_metadata_is_refused() -> None:
@@ -287,7 +299,7 @@ def test_malformed_xml_is_refused_with_a_position(make_report_xml: ReportBuilder
         parse_report(make_report_xml()[:-12])
 
     assert caught.value.reason is Reason.MALFORMED_XML
-    assert "line" in caught.value.detail
+    assert re.fullmatch(r"line 1, column \d+", caught.value.detail)
 
 
 def test_declaration_is_refused_through_the_parser(make_report_xml: ReportBuilder) -> None:
@@ -308,18 +320,19 @@ def test_declaration_is_refused_through_the_parser(make_report_xml: ReportBuilde
 @pytest.mark.parametrize(
     ("kwargs", "field"),
     [
-        ({"begin": "yesterday"}, "begin"),
-        ({"end": "12abc"}, "end"),
-        ({"begin": ""}, "begin"),
-        ({"begin": "-5"}, "begin"),
-        ({"begin": "1_000"}, "begin"),
-        ({"begin": "9" * 40}, "begin"),
-        ({"begin": 1790086400, "end": 1790000000}, "end"),
-        ({"begin": 1790000000, "end": 1790000000 + 8 * 86400}, "end"),
-        ({"pct": 101}, "pct"),
-        ({"pct": -1}, "pct"),
-        ({"pct": "fifty"}, "pct"),
-        ({"pct": ""}, "pct"),
+        ({"begin": "yesterday"}, "date_range/begin"),
+        ({"end": "12abc-secret"}, "date_range/end"),
+        ({"begin": ""}, "date_range/begin"),
+        ({"begin": "-5"}, "date_range/begin"),
+        ({"begin": "1_000"}, "date_range/begin"),
+        ({"begin": "\N{FULLWIDTH DIGIT ONE}790000000"}, "date_range/begin"),
+        ({"begin": "9" * 40}, "date_range/begin"),
+        ({"begin": 1790000001, "end": 1790000000}, "date_range/end"),
+        ({"begin": 1790000000, "end": 1790000000 + 7 * 86400 + 1}, "date_range/end"),
+        ({"pct": 101}, "policy_published/pct"),
+        ({"pct": -1}, "policy_published/pct"),
+        ({"pct": "fifty"}, "policy_published/pct"),
+        ({"pct": ""}, "policy_published/pct"),
     ],
     ids=[
         "begin-text",
@@ -327,9 +340,10 @@ def test_declaration_is_refused_through_the_parser(make_report_xml: ReportBuilde
         "begin-empty",
         "begin-negative",
         "begin-underscore",
+        "begin-fullwidth-digits",
         "begin-out-of-range",
-        "end-before-begin",
-        "period-over-a-week",
+        "end-a-second-before-begin",
+        "period-a-second-over-a-week",
         "pct-101",
         "pct-negative",
         "pct-text",
@@ -339,20 +353,55 @@ def test_declaration_is_refused_through_the_parser(make_report_xml: ReportBuilde
 def test_untrustworthy_numbers_refuse_the_whole_report(
     make_report_xml: ReportBuilder, kwargs: dict[str, object], field: str
 ) -> None:
-    """A bad timestamp, an inverted period or a ``pct`` out of range refuses the report."""
+    """
+    A bad timestamp, an inverted period or a ``pct`` out of range refuses the report.
+
+    The detail is exact: it names the field and never holds the value the document gave.
+    """
     with pytest.raises(ReportRefused) as caught:
         parse_report(make_report_xml(**kwargs))
 
     assert caught.value.reason is Reason.INVALID_FIELD
-    assert field in caught.value.detail
+    assert caught.value.detail == f"invalid value in {field}"
 
 
-def test_refusal_detail_does_not_echo_the_value(make_report_xml: ReportBuilder) -> None:
-    """The detail names the field, never the value the document held."""
+@pytest.mark.parametrize("length", [0, 7 * 86400], ids=["empty", "a-week"])
+def test_a_period_at_either_end_of_what_is_allowed_is_read(
+    make_report_xml: ReportBuilder, length: int
+) -> None:
+    """A period that ends as it begins and one of exactly ``MAX_PERIOD`` are both accepted."""
+    report = parse_report(make_report_xml(begin=1790000000, end=1790000000 + length))
+
+    assert report.end - report.begin == timedelta(seconds=length)
+
+
+def test_the_ceilings_are_the_values_of_the_design() -> None:
+    """The tests import the constants, so the values themselves are pinned here."""
+    assert MAX_COUNT == 1_000_000_000_000
+    assert MAX_PERIOD.total_seconds() == 7 * 86400
+
+
+@pytest.mark.parametrize("error", [ValueError, OverflowError, OSError])
+def test_a_moment_the_platform_cannot_represent_is_refused(
+    make_report_xml: ReportBuilder, monkeypatch: pytest.MonkeyPatch, error: type[Exception]
+) -> None:
+    """Which error a date out of range raises depends on the system, so each one is built here."""
+
+    class _Clock:
+        """A ``datetime`` whose conversion fails the way one platform does."""
+
+        @staticmethod
+        def fromtimestamp(seconds: int, zone: object) -> datetime:
+            """Fail, whatever the moment."""
+            raise error("out of range")
+
+    monkeypatch.setattr(parser, "datetime", _Clock)
+
     with pytest.raises(ReportRefused) as caught:
-        parse_report(make_report_xml(begin="12abc-secret"))
+        parse_report(make_report_xml())
 
-    assert "secret" not in caught.value.detail
+    assert caught.value.reason is Reason.INVALID_FIELD
+    assert caught.value.detail == "invalid value in date_range/begin"
 
 
 def test_missing_period_is_refused() -> None:
@@ -380,7 +429,7 @@ def test_policy_without_a_domain_is_refused() -> None:
         parse_report(xml)
 
     assert caught.value.reason is Reason.INVALID_FIELD
-    assert "domain" in caught.value.detail
+    assert caught.value.detail == "missing value in policy_published/domain"
 
 
 def test_a_long_number_is_never_cut_into_a_valid_one(make_report_xml: ReportBuilder) -> None:
@@ -453,7 +502,18 @@ def test_unknown_elements_and_order_do_not_matter() -> None:
 
 @pytest.mark.parametrize(
     "count",
-    ["-1", "1.5", "three", "", "1e3", "1_0", str(MAX_COUNT + 1), "9" * 4000, "9" * 5000],
+    [
+        "-1",
+        "1.5",
+        "three",
+        "",
+        "1e3",
+        "1_0",
+        "\N{FULLWIDTH DIGIT ONE}",
+        str(MAX_COUNT + 1),
+        "9" * 4000,
+        "9" * 5000,
+    ],
     ids=str,
 )
 def test_a_bad_count_refuses_the_whole_report(
@@ -466,7 +526,7 @@ def test_a_bad_count_refuses_the_whole_report(
         parse_report(xml)
 
     assert caught.value.reason is Reason.INVALID_FIELD
-    assert "count" in caught.value.detail
+    assert caught.value.detail == "invalid value in row/count"
 
 
 def test_a_missing_count_refuses_the_report(make_report_xml: ReportBuilder) -> None:
@@ -592,19 +652,46 @@ def test_header_from_is_lower_cased(
     assert parse_report(xml).records[0].header_from == "mail.example.com"
 
 
+def test_domains_are_lower_cased_in_ascii_only_and_selectors_are_kept(
+    make_report_xml: ReportBuilder, make_record_xml: RecordBuilder
+) -> None:
+    """
+    Every domain of a report loses its upper-case ASCII letters, and nothing else changes.
+
+    The Kelvin sign is the letter ``str.lower`` would turn into an ASCII ``k``, which would let a
+    look-alike domain equal a real one. A selector is compared as written.
+    """
+    kelvin = "\N{KELVIN SIGN}EY.Example"
+    expected = "\N{KELVIN SIGN}ey.example"
+    record_xml = make_record_xml(
+        header_from=kelvin, dkim=[(kelvin, "Selector1", "pass")], spf=[(kelvin, "pass")]
+    )
+
+    report = parse_report(make_report_xml(domain=kelvin, records=[record_xml]))
+    (record,) = report.records
+
+    assert report.policy.domain == expected
+    assert record.header_from == expected
+    assert record.dkim == (DkimResult(expected, "Selector1", "pass"),)
+    assert record.spf == (SpfResult(expected, "pass"),)
+
+
 def test_elements_in_a_foreign_namespace_are_ignored(
     make_report_xml: ReportBuilder, make_record_xml: RecordBuilder
 ) -> None:
-    """Extensions inside a report, even ones named like a field, never replace the real field."""
+    """
+    Extensions inside a report, even ones named like a field, never replace the real field.
+
+    Each one comes before the field it is named after, because a lookup takes the first match.
+    """
     record_xml = make_record_xml(ip="192.0.2.20", count=4).replace(
         "<row>", f"<row><x:source_ip {_FOREIGN}>198.51.100.99</x:source_ip>"
     )
     foreign_record = f"<x:record {_FOREIGN}><row><count>999</count></row></x:record>"
-    xml = make_report_xml(
-        records=[record_xml],
-        body_extra=foreign_record,
-        policy_extra=f"<x:p {_FOREIGN}>reject</x:p>",
-        metadata_extra=f"<x:org_name {_FOREIGN}>Impostor</x:org_name>",
+    xml = (
+        make_report_xml(records=[record_xml], body_extra=foreign_record)
+        .replace(b"<p>", f"<x:p {_FOREIGN}>reject</x:p><p>".encode())
+        .replace(b"<org_name>", f"<x:org_name {_FOREIGN}>Impostor</x:org_name><org_name>".encode())
     )
 
     report = parse_report(xml)

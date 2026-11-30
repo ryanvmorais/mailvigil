@@ -26,6 +26,18 @@ from mailvigil.reports.model import (
 
 _MOMENT = datetime(2026, 10, 1, tzinfo=UTC)
 
+# Every type of the model, for the rules that hold for all of them.
+_TYPES = (
+    DkimResult,
+    SpfResult,
+    OverrideReason,
+    Record,
+    PolicyPublished,
+    Report,
+    SkippedFile,
+    IngestionResult,
+)
+
 
 def _report() -> Report:
     """
@@ -78,12 +90,15 @@ def test_a_skipped_file_built_the_old_way_has_an_empty_part() -> None:
     assert from_message.part == "#3 report.zip"
 
 
-def test_every_model_type_uses_slots() -> None:
-    """Slots keep a typo in a field name from silently creating an attribute."""
-    record = Record()
+@pytest.mark.parametrize("kind", _TYPES)
+def test_every_model_type_uses_slots(kind: type) -> None:
+    """
+    Slots keep a typo in a field name from silently creating an attribute.
 
-    with pytest.raises((AttributeError, TypeError)):
-        record.colour = "red"  # type: ignore[attr-defined]  # why: proving slots reject it
+    Read from the type: a frozen instance refuses any assignment, with slots or without.
+    """
+    assert "__slots__" in vars(kind)
+    assert "__dict__" not in dir(kind)
 
 
 # ---------------------------------------------------------------------------
@@ -106,6 +121,13 @@ def test_record_defaults_are_empty_and_collections_are_tuples() -> None:
     assert record.spf == ()
 
 
+def test_block_defaults_are_empty() -> None:
+    """A DKIM, SPF or override block that says nothing holds empty strings only."""
+    assert dataclasses.astuple(DkimResult()) == ("", "", "")
+    assert dataclasses.astuple(SpfResult()) == ("", "")
+    assert dataclasses.astuple(OverrideReason()) == ("", "")
+
+
 def test_policy_defaults() -> None:
     """``p`` is ``?`` when absent, ``pct`` is 100 and the other tags are empty strings."""
     policy = PolicyPublished(domain="example.com")
@@ -124,6 +146,7 @@ def test_ingestion_result_defaults_are_empty() -> None:
     assert result.skipped == ()
     assert result.duplicates == 0
     assert result.other_domain == 0
+    assert result.passed_over == 0
 
 
 # ---------------------------------------------------------------------------
