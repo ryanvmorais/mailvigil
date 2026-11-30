@@ -136,7 +136,7 @@ def encode_folder(name: str) -> str:
         return "&" + packed.rstrip("=").replace("/", ",") + "-"
 
     try:
-        return re.sub(r"&|[^\x20-\x25\x27-\x7e]+", run, name)
+        return re.sub(r"&|[^\x20-\x7e]+", run, name)
     except UnicodeEncodeError:
         raise FetchRefused(FetchReason.FOLDER_NOT_FOUND) from None
 
