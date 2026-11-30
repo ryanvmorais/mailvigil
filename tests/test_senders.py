@@ -77,24 +77,23 @@ def identify(*blocks: DkimResult) -> Identification:
 # ---------------------------------------------------------------------------
 
 
-def test_outcome_members_are_unique_strings() -> None:
-    """The outcomes are the stable keys later specs translate, so they are plain unique strings."""
+def test_the_outcomes_are_exactly_the_four_stable_keys() -> None:
+    """The outcomes are the stable keys later specs translate, so each value is pinned."""
     assert issubclass(Outcome, StrEnum)
-    values = [member.value for member in Outcome]
-    assert len(values) == len(set(values)) == 4
-    assert {member.name for member in Outcome} == {
-        "KNOWN",
-        "FOREIGN_DOMAIN",
-        "FAILING_SIGNATURE",
-        "UNKNOWN",
+    assert {member.name: member.value for member in Outcome} == {
+        "KNOWN": "known",
+        "FOREIGN_DOMAIN": "foreign_domain",
+        "FAILING_SIGNATURE": "failing_signature",
+        "UNKNOWN": "unknown",
     }
 
 
 def test_identification_is_frozen() -> None:
-    """An answer cannot be edited after the fact (RNF-04)."""
+    """An answer cannot be edited after the fact (RNF-04), nor grow a field."""
     answer = identify(block())
     with pytest.raises(FrozenInstanceError):
         answer.outcome = Outcome.UNKNOWN  # type: ignore[misc]  # frozen on purpose
+    assert Identification.__slots__ == ("outcome", "service", "selector")
 
 
 def test_identification_defaults_are_empty_text() -> None:
@@ -154,7 +153,10 @@ def test_the_selector_decides_the_service() -> None:
 # ---------------------------------------------------------------------------
 
 
-@pytest.mark.parametrize("result", ["fail", "neutral", "temperror", "permerror", "none", ""])
+@pytest.mark.parametrize(
+    "result",
+    ["fail", "neutral", "temperror", "permerror", "none", "", "passed", "bypass"],
+)
 def test_signature_not_passing_under_the_domain_is_failing(result: str) -> None:
     """Anything but ``pass`` from the owner's own service is a failing signature to fix."""
     answer = identify(block(result=result))
@@ -380,20 +382,47 @@ def test_a_passing_spf_block_on_a_configured_domain_is_known() -> None:
     [
         (spf_block(result="fail"),),
         (spf_block(result="softfail"),),
+        (spf_block(result="passed"),),
+        (spf_block(result="bypass"),),
         (spf_block(domain="other.example.com"),),
         (spf_block(domain="bounce.example.org"),),
         (spf_block(domain=""),),
     ],
-    ids=["fail", "softfail", "not a key", "foreign", "empty"],
+    ids=["fail", "softfail", "passed", "bypass", "not a key", "foreign", "empty"],
 )
 def test_spf_that_failed_or_is_not_a_key_names_nobody(blocks: tuple[SpfResult, ...]) -> None:
     assert identify_wide(spf=blocks).outcome is Outcome.UNKNOWN
 
 
+@pytest.mark.parametrize("domain", ["", "   ", "."], ids=["empty", "blank", "dot"])
+def test_an_empty_spf_domain_never_matches_even_an_odd_map(domain: str) -> None:
+    """The map of a real file has no empty key; one built by hand must not name a stranger."""
+    odd = Config("example.com", _SENDERS, spf=MappingProxyType({"": "Nobody"}))
+
+    answer = identify_sender(Record(spf=(spf_block(domain),)), odd)
+
+    assert answer == Identification(Outcome.UNKNOWN)
+
+
+def test_the_first_spf_block_that_qualifies_names_the_service() -> None:
+    """Every block is looked at, in document order."""
+    two = Config(
+        "example.com",
+        _SENDERS,
+        spf=MappingProxyType({"bounce.example.com": "One", "relay.example.com": "Two"}),
+    )
+    one_block, other_block = spf_block(), spf_block("relay.example.com")
+
+    assert identify_sender(Record(spf=(one_block, other_block)), two).service == "One"
+    assert identify_sender(Record(spf=(other_block, one_block)), two).service == "Two"
+    failed_first = Record(spf=(spf_block(result="fail"), other_block))
+    assert identify_sender(failed_first, two).service == "Two"
+
+
 def test_the_spf_domain_is_compared_normalized_and_the_result_case_insensitively() -> None:
     answer = identify_wide(spf=(spf_block("Bounce.Example.COM.", " PASS "),))
 
-    assert answer.service == "Example Relay"
+    assert answer == Identification(Outcome.KNOWN, "Example Relay", "")
 
 
 @pytest.mark.parametrize(
@@ -416,7 +445,27 @@ def test_an_address_in_a_range_with_an_authenticated_record_is_known(ip: str, se
 def test_an_owner_spf_pass_on_an_unmapped_domain_also_proves_it() -> None:
     answer = identify_wide(spf=(spf_block("mail.example.com"),), ip="192.0.2.10")
 
-    assert answer.service == "Example Office"
+    assert answer == Identification(Outcome.KNOWN, "Example Office", "")
+
+
+@pytest.mark.parametrize(
+    ("dkim", "spf"),
+    [
+        ((block("unlisted", domain="example.org"), block("unlisted")), ()),
+        ((), (spf_block("mail.example.org"), spf_block("mail.example.com"))),
+        ((block("unlisted", result="fail"),), (spf_block("mail.example.com"),)),
+        ((block("unlisted", result=" PASS "),), ()),
+        ((), (spf_block("MAIL.Example.com.", " Pass "),)),
+    ],
+    ids=["second dkim", "second spf", "spf after failed dkim", "dkim spelling", "spf spelling"],
+)
+def test_any_block_that_passed_as_the_owner_proves_the_address(
+    dkim: tuple[DkimResult, ...], spf: tuple[SpfResult, ...]
+) -> None:
+    """One passing block among others is enough, however its result and domain are spelled."""
+    answer = identify_wide(dkim=dkim, spf=spf, ip="192.0.2.10")
+
+    assert answer == Identification(Outcome.KNOWN, "Example Office", "")
 
 
 @pytest.mark.parametrize(
@@ -424,11 +473,31 @@ def test_an_owner_spf_pass_on_an_unmapped_domain_also_proves_it() -> None:
     [
         ((), ()),
         ((block("unlisted", result="fail"),), ()),
+        ((block("unlisted", result="passed"),), ()),
+        ((block("unlisted", result="bypass"),), ()),
         ((block("unlisted", domain="example.org"),), ()),
+        ((block("unlisted", domain="notexample.com"),), ()),
+        ((block("unlisted", domain=""),), ()),
         ((), (spf_block("mail.example.com", "fail"),)),
+        ((), (spf_block("mail.example.com", "passed"),)),
         ((), (spf_block("mail.example.org"),)),
+        ((), (spf_block("notexample.com"),)),
+        ((), (spf_block(""),)),
     ],
-    ids=["no block", "failed dkim", "foreign dkim", "failed spf", "foreign spf"],
+    ids=[
+        "no block",
+        "failed dkim",
+        "passed dkim",
+        "bypass dkim",
+        "foreign dkim",
+        "look-alike dkim",
+        "empty dkim",
+        "failed spf",
+        "passed spf",
+        "foreign spf",
+        "look-alike spf",
+        "empty spf",
+    ],
 )
 def test_the_address_alone_names_nobody(
     dkim: tuple[DkimResult, ...], spf: tuple[SpfResult, ...]
@@ -439,6 +508,16 @@ def test_the_address_alone_names_nobody(
 @pytest.mark.parametrize("ip", ["", "not-an-ip", "192.0.2.300", "203.0.113.9", "2001:db9::1"])
 def test_an_address_that_is_invalid_or_outside_every_range_never_matches(ip: str) -> None:
     assert identify_wide(dkim=(block("unlisted"),), ip=ip).outcome is Outcome.UNKNOWN
+
+
+def test_an_address_of_a_version_with_no_range_matches_nothing() -> None:
+    """A map of IPv4 ranges only answers about an IPv6 address instead of raising."""
+    only_v4 = Config(
+        "example.com", _SENDERS, ranges=MappingProxyType({ip_network("192.0.2.0/24"): "Office"})
+    )
+    record = Record(dkim=(block("unlisted"),), source_ip="2001:db8::7")
+
+    assert identify_sender(record, only_v4) == Identification(Outcome.UNKNOWN)
 
 
 def test_dkim_wins_over_spf_and_spf_over_the_address() -> None:

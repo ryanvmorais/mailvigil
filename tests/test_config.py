@@ -10,11 +10,14 @@ a ``ConfigError`` and checks its ``reason`` and its ``key``.
 
 from __future__ import annotations
 
-from dataclasses import FrozenInstanceError
+import io
+import string
+from dataclasses import FrozenInstanceError, fields
 from enum import StrEnum
 from ipaddress import ip_network
 from pathlib import Path
 from types import MappingProxyType
+from typing import Any
 
 import pytest
 
@@ -22,6 +25,8 @@ from mailvigil.config import (
     MAX_CONFIG_BYTES,
     MAX_DOMAINS,
     MAX_SERVICE_NAME,
+    MIN_PREFIX_V4,
+    MIN_PREFIX_V6,
     Config,
     ConfigError,
     ConfigReason,
@@ -91,19 +96,42 @@ def load_one(path: Path) -> Config:
 # ---------------------------------------------------------------------------
 
 
-def test_config_reason_is_a_string_enum_with_the_twenty_three_members() -> None:
-    """``ConfigReason`` has exactly the twenty-three refusals of the design, each a string."""
+def test_config_reason_has_exactly_the_stable_keys_of_the_design() -> None:
+    """Values are the keys spec 006 translates and never change, so each one is pinned."""
     assert issubclass(ConfigReason, StrEnum)
-    assert len(ConfigReason) == 23
+    assert {member.name: member.value for member in ConfigReason} == {
+        "UNREADABLE": "unreadable",
+        "FILE_TOO_LARGE": "file_too_large",
+        "NOT_UTF8": "not_utf8",
+        "MALFORMED_TOML": "malformed_toml",
+        "UNKNOWN_KEY": "unknown_key",
+        "MISSING_DOMAIN": "missing_domain",
+        "INVALID_DOMAIN": "invalid_domain",
+        "NON_ASCII_DOMAIN": "non_ascii_domain",
+        "WRONG_TYPE": "wrong_type",
+        "INVALID_SELECTOR": "invalid_selector",
+        "DUPLICATE_SELECTOR": "duplicate_selector",
+        "INVALID_SERVICE_NAME": "invalid_service_name",
+        "FORBIDDEN_CHARACTER": "forbidden_character",
+        "INVALID_FETCH_VALUE": "invalid_fetch_value",
+        "PASSWORD_NOT_ALLOWED": "password_not_allowed",
+        "INVALID_SPF_DOMAIN": "invalid_spf_domain",
+        "FOREIGN_SPF_DOMAIN": "foreign_spf_domain",
+        "INVALID_IP_RANGE": "invalid_ip_range",
+        "DUPLICATE_KEY": "duplicate_key",
+        "DOMAIN_CONFLICT": "domain_conflict",
+        "NO_DOMAINS": "no_domains",
+        "TOO_MANY_DOMAINS": "too_many_domains",
+        "DUPLICATE_DOMAIN": "duplicate_domain",
+    }
 
 
-def test_config_reason_values_are_unique_lower_snake_strings() -> None:
-    """Values are the stable keys spec 006 translates, so they must never collide."""
-    values = [member.value for member in ConfigReason]
-
-    assert len(set(values)) == len(values)
-    assert all(value == value.lower() and " " not in value for value in values)
-    assert ConfigReason.NON_ASCII_DOMAIN == "non_ascii_domain"
+def test_the_limits_of_the_file_are_the_ones_of_the_design() -> None:
+    """The other tests derive their inputs from these, so the values are pinned here."""
+    assert MAX_CONFIG_BYTES == 65_536
+    assert MAX_SERVICE_NAME == 100
+    assert MAX_DOMAINS == 50
+    assert (MIN_PREFIX_V4, MIN_PREFIX_V6) == (16, 32)
 
 
 def test_config_error_keeps_reason_key_and_detail() -> None:
@@ -115,12 +143,13 @@ def test_config_error_keeps_reason_key_and_detail() -> None:
     assert error.detail == "not a selector"
 
 
-def test_config_error_message_mentions_reason_and_key() -> None:
-    """``str(error)`` carries both, so an unhandled refusal is still readable in a log."""
-    message = str(ConfigError(ConfigReason.DUPLICATE_SELECTOR, "resend", "twice"))
+def test_config_error_message_has_the_reason_the_key_and_the_detail() -> None:
+    """``str(error)`` carries all three, so an unhandled refusal is still readable in a log."""
+    reason = ConfigReason.DUPLICATE_SELECTOR
 
-    assert "duplicate_selector" in message
-    assert "resend" in message
+    assert str(ConfigError(reason, "resend", "twice")) == "duplicate_selector [resend]: twice"
+    assert str(ConfigError(reason, "resend")) == "duplicate_selector [resend]"
+    assert str(ConfigError(reason, detail="twice")) == "duplicate_selector: twice"
 
 
 def test_config_error_cleans_and_cuts_the_key() -> None:
@@ -152,6 +181,35 @@ def test_config_is_frozen_and_its_senders_are_read_only() -> None:
         config.senders["zoho"] = "Example Mail"  # type: ignore[index]  # read-only view
 
 
+def test_the_fetch_settings_are_frozen_and_both_types_use_slots() -> None:
+    """Every configuration of a file shares one ``FetchSettings``, so it cannot be edited."""
+    settings = FetchSettings(host="imap.example.com")
+
+    with pytest.raises(FrozenInstanceError):
+        settings.host = "imap.example.org"  # type: ignore[misc]  # frozen on purpose
+    assert FetchSettings.__slots__ == ("host", "user", "port", "folder")
+    assert Config.__slots__ == ("domain", "senders", "fetch", "spf", "ranges", "range_lengths")
+
+
+def test_a_config_built_by_hand_has_empty_maps_by_default() -> None:
+    """Only the domain and the senders are required."""
+    config = Config("example.com", {})
+
+    assert (config.spf, config.ranges, config.range_lengths) == ({}, {}, {})
+    assert config.fetch == FetchSettings()
+
+
+def test_the_derived_lengths_are_read_only_and_not_part_of_the_value() -> None:
+    """They follow from the ranges, so they neither change nor show nor compare."""
+    config = Config("example.com", {}, ranges={ip_network("192.0.2.0/24"): "Example Office"})
+
+    with pytest.raises(TypeError):
+        config.range_lengths[6] = (32,)  # type: ignore[index]  # read-only view
+    assert "range_lengths" not in repr(config)
+    compared = {field.name for field in fields(Config) if field.compare}
+    assert compared == {"domain", "senders", "fetch", "spf", "ranges"}
+
+
 # ---------------------------------------------------------------------------
 # Reading the file (RF-01, RNF-02)
 # ---------------------------------------------------------------------------
@@ -169,13 +227,50 @@ def test_a_missing_path_is_unreadable(tmp_path: Path) -> None:
     """A path that does not exist is a refusal, not a crash."""
     error = refusal(tmp_path / "absent.toml")
 
-    assert error.reason is ConfigReason.UNREADABLE
-    assert error.key == ""
+    # The name of the error, never its message, which repeats the path.
+    assert str(error) == "unreadable: FileNotFoundError"
 
 
-def test_a_folder_is_unreadable(tmp_path: Path) -> None:
-    """Only a regular file is read."""
-    assert refusal(tmp_path).reason is ConfigReason.UNREADABLE
+def test_a_folder_is_unreadable(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Only a regular file is read, and nothing else is opened: a pipe would block the run."""
+    regular = write(tmp_path, _VALID)
+    opened: list[Path] = []
+    real_open = Path.open
+
+    # ``Any``: the signature of ``Path.open`` is forwarded as it comes.
+    def spy(self: Path, *args: Any, **kwargs: Any) -> Any:
+        """Record the path and open it as usual."""
+        opened.append(self)
+        return real_open(self, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "open", spy)
+
+    assert str(refusal(tmp_path)) == "unreadable: not a regular file"
+    assert opened == []
+    # The spy does see the file that is read.
+    load_one(regular)
+    assert opened == [regular]
+
+
+def test_the_reader_never_asks_for_more_than_the_cap_and_one_byte(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A file that grows, or a huge one, costs the cap: the size is asked for, not trusted."""
+    path = write(tmp_path, _VALID)
+    asked: list[int] = []
+
+    class _Stream(io.BytesIO):
+        """A file that records the size of each read."""
+
+        def read(self, size: int | None = -1, /) -> bytes:
+            """Record the size asked for and read as usual."""
+            asked.append(-1 if size is None else size)
+            return super().read(size)
+
+    monkeypatch.setattr(Path, "open", lambda self, mode: _Stream(_VALID.encode()))
+
+    assert load_one(path).domain == "example.com"
+    assert asked == [65_537]
 
 
 def test_exactly_the_size_cap_is_accepted(tmp_path: Path) -> None:
@@ -220,9 +315,9 @@ def test_the_detail_of_a_refusal_is_cleaned_and_cut() -> None:
     """The detail can quote the TOML parser on the file's own text, so it is kept as the key is."""
     error = ConfigError(ConfigReason.MALFORMED_TOML, detail="bad \x1b[2J value " + "x" * 500)
 
-    assert error.detail.startswith("bad [2J value x")
-    assert "\x1b" not in error.detail and "\x1b" not in str(error)
-    assert len(error.detail) <= 200
+    assert error.detail == "bad [2J value " + "x" * 186
+    assert len(error.detail) == 200
+    assert str(error) == f"malformed_toml: {error.detail}"
 
 
 def test_a_deeply_nested_array_is_refused_not_a_crash(tmp_path: Path) -> None:
@@ -233,11 +328,14 @@ def test_a_deeply_nested_array_is_refused_not_a_crash(tmp_path: Path) -> None:
 
     error = refusal(write(tmp_path, content))
 
-    assert error.reason is ConfigReason.MALFORMED_TOML
+    assert str(error) == "malformed_toml: nested too deeply"
 
 
-def test_loading_creates_and_writes_nothing(tmp_path: Path) -> None:
-    """The file is opened for reading only (RNF-02)."""
+def test_loading_creates_and_writes_nothing(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The file is opened for reading only (RNF-02), and nothing lands in the current folder."""
+    monkeypatch.chdir(tmp_path)
     path = write(tmp_path, _VALID + '[senders]\nresend = "Example Mailer"\n')
     before = (sorted(tmp_path.iterdir()), path.read_bytes(), path.stat().st_mtime_ns)
 
@@ -247,8 +345,214 @@ def test_loading_creates_and_writes_nothing(tmp_path: Path) -> None:
 
 
 # ---------------------------------------------------------------------------
+# The text of each refusal (RF-07)
+# ---------------------------------------------------------------------------
+
+_LONG_NAME = "n" * 101
+
+
+_REFUSALS: list[tuple[str | bytes, str]] = [
+    (
+        "#" * (MAX_CONFIG_BYTES + 1),
+        "file_too_large: more than 65536 bytes",
+    ),
+    (b"\xff", "not_utf8: the file is not valid UTF-8"),
+    ("domain = 42\n", "invalid_domain [domain]: the domain must be a string"),
+    ('domain = "localhost"\n', "invalid_domain [domain]: not a plausible host name"),
+    (
+        'domain = "faß.example"\n',
+        "non_ascii_domain [domain]: the name could not be converted as written; "
+        "write it in its xn-- (punycode) form",
+    ),
+    ("[senders]\n", "missing_domain [domain]: the file has no domain"),
+    (
+        f"{_VALID}colour = 1\n",
+        "unknown_key [colour]: allowed keys: domain, senders, spf, ips, fetch, domains",
+    ),
+    (f"{_VALID}domian = 1\n", 'unknown_key [domian]: did you mean "domain"?'),
+    (f"{_VALID}sender = 1\n", 'unknown_key [sender]: did you mean "senders"?'),
+    (f"{_VALID}ip = 1\n", 'unknown_key [ip]: did you mean "ips"?'),
+    (f"{_VALID}senders = 1\n", "wrong_type [senders]: senders must be a table"),
+    (f"{_VALID}spf = 1\n", "wrong_type [spf]: spf must be a table"),
+    (f"{_VALID}ips = 1\n", "wrong_type [ips]: ips must be a table"),
+    (f"{_VALID}fetch = 1\n", "wrong_type [fetch]: fetch must be a table"),
+    (f'{_VALID}[senders]\n"a b" = "x"\n', "invalid_selector [a b]: not a DKIM selector"),
+    (
+        f'{_VALID}[senders]\na = "x"\nA = "y"\n',
+        "duplicate_selector [a]: differs only by case",
+    ),
+    (
+        f"{_VALID}[senders]\na = 1\n",
+        "invalid_service_name [a]: the name must be a string",
+    ),
+    (
+        f'{_VALID}[senders]\na = ""\n',
+        "invalid_service_name [a]: the name must have 1 to 100 characters",
+    ),
+    (
+        f'{_VALID}[senders]\na = "{_LONG_NAME}"\n',
+        "invalid_service_name [a]: the name must have 1 to 100 characters",
+    ),
+    (
+        f'{_VALID}[senders]\na.b = "x"\n',
+        "invalid_service_name [a]: the name must be a string; "
+        'write a key with dots in quotes: "a.b" = "name"',
+    ),
+    (
+        f'{_VALID}[senders]\na = "x\\n"\n',
+        "forbidden_character [a]: control or format character",
+    ),
+    (
+        f'{_VALID}[spf]\nlocalhost = "x"\n',
+        "invalid_spf_domain [spf.localhost]: not a plausible host name",
+    ),
+    (
+        f'{_VALID}[spf]\n"example.org" = "x"\n',
+        "foreign_spf_domain [spf.example.org]: not example.com or a subdomain of it",
+    ),
+    (
+        f'{_VALID}[spf]\n"a.example.com" = "x"\n"A.example.com" = "y"\n',
+        "duplicate_key [spf.a.example.com]: the same domain written twice",
+    ),
+    (
+        f'{_VALID}[ips]\nx = "y"\n',
+        "invalid_ip_range [ips.x]: not an address range, or it has bits set past its prefix",
+    ),
+    (
+        f'{_VALID}[ips]\n"10.0.0.0/15" = "y"\n',
+        "invalid_ip_range [ips.10.0.0.0/15]: wider than the /16 floor",
+    ),
+    (
+        f'{_VALID}[ips]\n"2001:db8::/31" = "y"\n',
+        "invalid_ip_range [ips.2001:db8::/31]: wider than the /32 floor",
+    ),
+    (
+        f'{_VALID}[ips]\n"::ffff:192.0.2.0/120" = "y"\n',
+        "invalid_ip_range [ips.::ffff:192.0.2.0/120]: write an IPv4-mapped range as IPv4",
+    ),
+    (
+        f'{_VALID}[ips]\n"2001:DB8::/32" = "y"\n"2001:db8:0::/32" = "z"\n',
+        "duplicate_key [ips.2001:DB8::/32]: the same range written twice",
+    ),
+    (
+        f"{_VALID}[fetch]\nhost = 1\n",
+        "invalid_fetch_value [fetch.host]: the value must be a string",
+    ),
+    (
+        f'{_VALID}[fetch]\nuser = "a b"\n',
+        "invalid_fetch_value [fetch.user]: " "the value must have 1 to 253 characters and no space",
+    ),
+    (
+        f'{_VALID}[fetch]\nfolder = ""\n',
+        "invalid_fetch_value [fetch.folder]: the value must have 1 to 253 characters",
+    ),
+    (
+        f'{_VALID}[fetch]\nfolder = "a\\nb"\n',
+        "forbidden_character [fetch.folder]: control or format character",
+    ),
+    (
+        f"{_VALID}[fetch]\nport = 0\n",
+        "invalid_fetch_value [fetch.port]: the port must be a whole number 1-65535",
+    ),
+    (f"{_VALID}[fetch]\nhots = 1\n", 'unknown_key [fetch.hots]: did you mean "host"?'),
+    (
+        f"{_VALID}[fetch]\nto = 1\n",
+        "unknown_key [fetch.to]: allowed keys: host, user, port, folder",
+    ),
+    (
+        f'{_VALID}[fetch]\npassword = "hunter2"\n',
+        "password_not_allowed [fetch.password]: "
+        "the password is never kept in the file: use the prompt or --password-file",
+    ),
+    (
+        f'{_VALID}[[domains]]\ndomain = "example.net"\n',
+        "domain_conflict [domain]: "
+        "use either domains or the top-level domain, senders, spf and ips, not both",
+    ),
+    ("domains = [1]\n", "wrong_type [domains]: domains must be an array of tables"),
+    ("domains = []\n", "no_domains [domains]: the array has no entry"),
+    ("[[domains]]\n" * 51, "too_many_domains [domains]: more than 50 entries"),
+    (
+        '[[domains]]\ndomain = "example.net"\n' * 2,
+        "duplicate_domain [domains[2].domain]: example.net is listed twice",
+    ),
+    (
+        '[[domains]]\ndomain = "example.net"\nfetchh = 1\n',
+        "unknown_key [domains[1].fetchh]: allowed keys: domain, senders, spf, ips",
+    ),
+]
+
+
+@pytest.mark.parametrize(
+    ("text", "expected"),
+    _REFUSALS,
+    ids=[expected.partition(": ")[0] for _, expected in _REFUSALS],
+)
+def test_each_refusal_says_exactly_this(tmp_path: Path, text: str | bytes, expected: str) -> None:
+    """The user reads the detail on the error line, so a refusal is compared whole."""
+    assert str(refusal(write(tmp_path, text))) == expected
+
+
+def test_the_same_refusal_about_a_flag_names_the_flag() -> None:
+    """``check_domain`` puts the name it was given in both of its own refusals."""
+    with pytest.raises(ConfigError) as not_text:
+        check_domain(42, key="--domain")
+    with pytest.raises(ConfigError) as not_a_name:
+        check_domain("localhost", key="--domain")
+
+    assert str(not_text.value) == "invalid_domain [--domain]: the domain must be a string"
+    assert str(not_a_name.value) == "invalid_domain [--domain]: not a plausible host name"
+
+
+def test_two_unknown_keys_report_the_same_one_in_any_order(tmp_path: Path) -> None:
+    """Top-level keys are visited in sorted order, as those of ``[fetch]`` are."""
+    keys = ("zzz = 1", "aaa = 2")
+    found = {
+        refusal(write(tmp_path, f"{_VALID}{first}\n{second}\n")).key
+        for first, second in (keys, keys[::-1])
+    }
+
+    assert found == {"aaa"}
+
+
+# ---------------------------------------------------------------------------
 # The domain (RF-02, RF-04)
 # ---------------------------------------------------------------------------
+
+# Every printable ASCII character, to ask which ones a name accepts in each place.
+_PRINTABLE = string.ascii_letters + string.digits + string.punctuation + " "
+
+
+def _accepted(pattern: str) -> str:
+    """
+    List the printable ASCII characters a domain accepts in one place.
+
+    Args:
+        pattern (str): A domain with ``{}`` in the place to ask about.
+
+    Returns:
+        str: The characters ``check_domain`` took there, in the order of ``_PRINTABLE``.
+    """
+    taken = ""
+    for char in _PRINTABLE:
+        try:
+            check_domain(pattern.replace("{}", char))
+        except ConfigError:
+            continue
+        taken += char
+    return taken
+
+
+@pytest.mark.parametrize(
+    ("pattern", "extra"),
+    [("x.{}b.com", ""), ("x.a{}.com", ""), ("x.{}.com", ""), ("x.a{}b.com", "-.")],
+    ids=["first", "last", "only", "inside"],
+)
+def test_a_label_accepts_exactly_letters_digits_and_an_inner_hyphen(
+    pattern: str, extra: str
+) -> None:
+    """Asked of every printable character, so no symbol gets in and no letter is left out."""
+    assert _accepted(pattern) == string.ascii_letters + string.digits + extra
 
 
 @pytest.mark.parametrize("raw", ["Example.COM.", "  example.com  ", "EXAMPLE.com", "example.com."])
@@ -468,10 +772,7 @@ def test_check_domain_refuses_a_name_that_cannot_be_converted_as_written(
 
 def test_a_look_alike_from_another_script_converts_to_a_different_name() -> None:
     """A Cyrillic a in ``example`` is not the Latin one: it must not match the real domain."""
-    converted = check_domain(f"ex{_CYRILLIC_A}mple.com")
-
-    assert converted != "example.com"
-    assert converted.startswith("xn--")
+    assert check_domain(f"ex{_CYRILLIC_A}mple.com") == "xn--exmple-4nf.com"
 
 
 def test_the_refusal_of_a_name_that_changes_gives_the_xn_advice() -> None:
@@ -534,7 +835,7 @@ def test_an_unknown_key_is_refused_and_a_close_one_is_suggested(
 
     assert error.reason is ConfigReason.UNKNOWN_KEY
     assert error.key == key
-    assert suggestion in error.detail
+    assert error.detail == f'did you mean "{suggestion}"?'
 
 
 def test_an_unrelated_unknown_key_has_no_suggestion(tmp_path: Path) -> None:
@@ -542,7 +843,7 @@ def test_an_unrelated_unknown_key_has_no_suggestion(tmp_path: Path) -> None:
     error = refusal(write(tmp_path, f"{_VALID}colour = 1\n"))
 
     assert error.reason is ConfigReason.UNKNOWN_KEY
-    assert "did you mean" not in error.detail
+    assert error.detail == "allowed keys: domain, senders, spf, ips, fetch, domains"
 
 
 def test_an_unknown_table_is_refused_like_an_unknown_key(tmp_path: Path) -> None:
@@ -559,9 +860,7 @@ def test_a_hostile_unknown_key_is_cleaned_in_the_error(tmp_path: Path) -> None:
     error = refusal(write(tmp_path, f'{_VALID}"{hostile}" = 1\n'))
 
     assert error.reason is ConfigReason.UNKNOWN_KEY
-    assert error.key.startswith("a bc")
-    assert len(error.key) == 100
-    assert not any(char in error.key for char in "\n‮\u0085")
+    assert error.key == "a bc" + "x" * 96
 
 
 # ---------------------------------------------------------------------------
@@ -598,6 +897,22 @@ def test_a_selector_dkim_cannot_have_is_refused(tmp_path: Path, key: str) -> Non
     error = refusal(write(tmp_path, f'{_VALID}[senders]\n{key} = "Example Mailer"\n'))
 
     assert error.reason is ConfigReason.INVALID_SELECTOR
+
+
+def test_a_selector_accepts_exactly_letters_digits_dot_hyphen_and_underscore(
+    tmp_path: Path,
+) -> None:
+    """Asked of every printable character: a literal TOML key needs no escape but its own quote."""
+    taken = ""
+    for char in _PRINTABLE.replace("'", ""):
+        try:
+            load_configs(write(tmp_path, f"{_VALID}[senders]\n'a{char}b' = 'x'\n"))
+        except ConfigError as error:
+            assert error.reason is ConfigReason.INVALID_SELECTOR
+            continue
+        taken += char
+
+    assert taken == string.ascii_letters + string.digits + "-._"
 
 
 def test_senders_that_is_not_a_table_is_refused(tmp_path: Path) -> None:
@@ -656,11 +971,12 @@ def test_a_service_name_is_stripped_when_stored(tmp_path: Path) -> None:
     assert dict(config.senders) == {"resend": "Example Mailer"}
 
 
-def test_a_name_of_exactly_the_limit_is_accepted(tmp_path: Path) -> None:
-    """The limit is inclusive."""
+@pytest.mark.parametrize("padding", ["", "  "], ids=["bare", "padded"])
+def test_a_name_of_exactly_the_limit_is_accepted(tmp_path: Path, padding: str) -> None:
+    """The limit is inclusive, and the spaces that are stripped do not count."""
     name = "n" * MAX_SERVICE_NAME
 
-    config = load_one(write(tmp_path, f'{_VALID}[senders]\nresend = "{name}"\n'))
+    config = load_one(write(tmp_path, f'{_VALID}[senders]\nresend = "{padding}{name}{padding}"\n'))
 
     assert config.senders["resend"] == name
 
@@ -716,15 +1032,18 @@ def test_fetch_that_is_not_a_table_is_refused(tmp_path: Path) -> None:
     assert error.key == "fetch"
 
 
-@pytest.mark.parametrize("key", ["password", "Password", "passwd", "imap_pass", "secret", "token"])
+@pytest.mark.parametrize(
+    "key", ["password", "Password", "passwd", "imap_pass", "secret", "my_SECRET", "token", "xToken"]
+)
 def test_a_key_that_would_hold_a_password_is_refused_by_name(tmp_path: Path, key: str) -> None:
     """The password never lives in the file; the refusal says where it goes."""
     error = refusal(write(tmp_path, f'{_VALID}[fetch]\n{key} = "hunter2"\n'))
 
     assert error.reason is ConfigReason.PASSWORD_NOT_ALLOWED
     assert error.key == f"fetch.{key}"
-    assert "--password-file" in error.detail
-    assert "hunter2" not in str(error)
+    assert error.detail == (
+        "the password is never kept in the file: use the prompt or --password-file"
+    )
 
 
 def test_an_unknown_fetch_key_is_refused_and_a_close_one_is_suggested(tmp_path: Path) -> None:
@@ -733,7 +1052,7 @@ def test_an_unknown_fetch_key_is_refused_and_a_close_one_is_suggested(tmp_path: 
 
     assert error.reason is ConfigReason.UNKNOWN_KEY
     assert error.key == "fetch.hots"
-    assert "host" in error.detail
+    assert error.detail == 'did you mean "host"?'
 
 
 @pytest.mark.parametrize("key", ["to", "since", "limit", "cafile"])
@@ -752,6 +1071,9 @@ def test_the_other_flags_are_not_keys_of_the_table(tmp_path: Path, key: str) -> 
         'host = ""',
         'host = "   "',
         'host = "imap example.com"',
+        'host = "imap\u00a0example.com"',
+        f'host = "{"h" * 254}"',
+        f'folder = "{"f" * 254}"',
         'user = ["a"]',
         'user = "a b"',
         'folder = ""',
@@ -769,6 +1091,19 @@ def test_a_fetch_value_of_the_wrong_kind_is_refused(tmp_path: Path, line: str) -
 
     assert error.reason is ConfigReason.INVALID_FETCH_VALUE
     assert error.key == f"fetch.{line.split()[0]}"
+
+
+@pytest.mark.parametrize("padding", ["", "  "], ids=["bare", "padded"])
+@pytest.mark.parametrize("key", ["host", "user", "folder"])
+def test_a_fetch_value_of_exactly_the_limit_is_accepted(
+    tmp_path: Path, key: str, padding: str
+) -> None:
+    """253 characters, and the spaces around them are not part of the value."""
+    value = "v" * 253
+
+    config = load_one(write(tmp_path, f'{_VALID}[fetch]\n{key} = "{padding}{value}{padding}"\n'))
+
+    assert getattr(config.fetch, key) == value
 
 
 def test_the_edges_of_the_port_are_accepted(tmp_path: Path) -> None:
@@ -858,6 +1193,44 @@ def test_the_same_content_in_two_orders_gives_equal_configs(tmp_path: Path) -> N
     assert list(load_one(one).senders) == ["resend", "zoho"]
 
 
+@pytest.mark.parametrize(
+    ("table", "keys", "stored"),
+    [
+        ("senders", ("Zoho", "resend"), ["resend", "zoho"]),
+        ("spf", ("Z.example.com", "a.example.com"), ["a.example.com", "z.example.com"]),
+        ("ips", ("2001:DB8:B::/48", "2001:db8:a::/48"), ["2001:db8:a::/48", "2001:db8:b::/48"]),
+    ],
+    ids=["senders", "spf", "ips"],
+)
+def test_each_map_is_stored_in_order_whatever_the_case_of_its_keys(
+    tmp_path: Path, table: str, keys: tuple[str, str], stored: list[str]
+) -> None:
+    """A capital letter does not move a key: the order is the one of the lower-case text."""
+    for first, second in (keys, keys[::-1]):
+        text = f'{_VALID}[{table}]\n"{first}" = "One"\n"{second}" = "Two"\n'
+        config = load_one(write(tmp_path, text))
+        found = config.ranges if table == "ips" else getattr(config, table)
+        assert [str(key) for key in found] == stored
+
+
+@pytest.mark.parametrize(
+    ("table", "keys", "named"),
+    [
+        ("senders", ("Resend", "resend"), "resend"),
+        ("spf", ("Mail.example.com", "mail.example.com"), "spf.mail.example.com"),
+        ("ips", ("2001:DB8::/32", "2001:db8::/32"), "ips.2001:db8::/32"),
+    ],
+    ids=["senders", "spf", "ips"],
+)
+def test_a_duplicate_names_the_same_key_in_any_order(
+    tmp_path: Path, table: str, keys: tuple[str, str], named: str
+) -> None:
+    """Two keys equal but for case are visited in one order, so one of them is always the named."""
+    for first, second in (keys, keys[::-1]):
+        text = f'{_VALID}[{table}]\n"{first}" = "One"\n"{second}" = "Two"\n'
+        assert refusal(write(tmp_path, text)).key == named
+
+
 # ---------------------------------------------------------------------------
 # The [spf] and [ips] tables (RF-09, ADR-8)
 # ---------------------------------------------------------------------------
@@ -873,10 +1246,10 @@ def test_a_file_without_the_new_tables_loads_with_both_maps_empty(tmp_path: Path
 
 
 def test_both_tables_are_read_normalized_and_read_only(tmp_path: Path) -> None:
-    """Domains are lower case without the dot, ranges canonical, names stripped."""
+    """Domains are lower case without the dot, ranges canonical, keys and names stripped."""
     text = (
         f'{_VALID}[spf]\n"Bounce.Example.COM." = "  Example Relay "\n'
-        '[ips]\n"192.0.2.0/24" = "Example Office"\n"2001:DB8::/32" = "Example v6"\n'
+        '[ips]\n" 192.0.2.0/24 " = "Example Office"\n"2001:DB8::/32" = "Example v6"\n'
         '"198.51.100.7" = "Example Host"\n'
     )
     config = load_one(write(tmp_path, text))
@@ -938,6 +1311,7 @@ def test_two_spellings_of_one_spf_domain_are_a_duplicate(tmp_path: Path) -> None
         "10.0.0.0/8",
         "0.0.0.0/0",
         "::/0",
+        "2001:db8::/31",
         "2001:db8::/16",
         "not-an-ip",
         "192.0.2.0/33",
@@ -955,9 +1329,11 @@ def test_the_floor_prefixes_are_accepted_and_one_wider_is_not(tmp_path: Path) ->
     """/16 for IPv4 and /32 for IPv6 are the widest allowed."""
     accepted = write(tmp_path, f'{_VALID}[ips]\n"10.1.0.0/16" = "A"\n"2001:db8::/32" = "B"\n')
     wider = write(tmp_path, f'{_VALID}[ips]\n"10.0.0.0/15" = "A"\n', "wider.toml")
+    wider_v6 = write(tmp_path, f'{_VALID}[ips]\n"2001:db8::/31" = "A"\n', "wider6.toml")
 
     assert len(load_one(accepted).ranges) == 2
     assert refusal(wider).key == "ips.10.0.0.0/15"
+    assert refusal(wider_v6).key == "ips.2001:db8::/31"
 
 
 def test_an_ipv4_mapped_range_is_refused_because_it_could_never_match(tmp_path: Path) -> None:
@@ -1018,7 +1394,7 @@ def test_the_new_tables_are_allowed_keys_and_a_typo_is_still_suggested(tmp_path:
     error = refusal(write(tmp_path, f'{_VALID}[ip]\n"192.0.2.0/24" = "A"\n'))
 
     assert error.reason is ConfigReason.UNKNOWN_KEY
-    assert "ips" in error.detail
+    assert error.detail == 'did you mean "ips"?'
 
 
 def test_the_loader_checks_senders_then_spf_then_ranges_then_fetch(tmp_path: Path) -> None:
@@ -1083,6 +1459,12 @@ def test_a_file_of_two_domains_gives_two_configs_with_maps_of_their_own(
     assert dict(second.spf) == {"bounce.example.net": "Other Bounces"}
     assert list(first.ranges) == [ip_network("192.0.2.0/24")]
     assert list(second.ranges) == [ip_network("198.51.100.0/24")]
+    with pytest.raises(TypeError):
+        second.senders["zoho"] = "x"  # type: ignore[index]  # read-only on purpose
+    with pytest.raises(TypeError):
+        second.spf["x.example.net"] = "x"  # type: ignore[index]  # read-only on purpose
+    with pytest.raises(TypeError):
+        second.ranges[ip_network("192.0.2.0/24")] = "x"  # type: ignore[index]  # read-only
 
 
 def test_the_entries_come_in_the_order_of_the_file_not_sorted(tmp_path: Path) -> None:
@@ -1177,10 +1559,15 @@ def test_an_empty_array_of_domains_is_refused(tmp_path: Path) -> None:
     "text",
     [
         'domains = "example.com"\n',
+        'domains = ""\n',
+        "domains = 1\n",
         "domains = [1, 2]\n",
+        'domains = [1, {domain = "example.com"}]\n',
+        "[domains]\n",
         '[domains]\ndomain = "example.com"\n',
         'domains = ["example.com"]\n',
     ],
+    ids=["text", "empty-text", "number", "numbers", "mixed", "empty-table", "table", "texts"],
 )
 def test_domains_that_is_not_an_array_of_tables_is_the_wrong_type(
     tmp_path: Path, text: str
@@ -1245,6 +1632,25 @@ def test_fifty_entries_are_accepted_and_fifty_one_are_not(tmp_path: Path) -> Non
 
     assert error.reason is ConfigReason.TOO_MANY_DOMAINS
     assert error.key == "domains"
+
+
+def test_the_cap_on_the_entries_comes_before_any_entry_is_read(tmp_path: Path) -> None:
+    """Every entry is invalid, so reading even one would give another reason."""
+    error = refusal(write(tmp_path, '[[domains]]\ndomain = "localhost"\n' * (MAX_DOMAINS + 1)))
+
+    assert error.reason is ConfigReason.TOO_MANY_DOMAINS
+
+
+def test_the_steps_inside_an_entry_follow_the_order_of_a_one_domain_file(tmp_path: Path) -> None:
+    """Senders, then SPF, then ranges; a problem of an entry comes before one of ``[fetch]``."""
+    ranges = '[[domains]]\ndomain = "example.com"\n[domains.ips]\n"1.2.3.4/8" = "A"\n'
+    spf = ranges + '[domains.spf]\n"x.example.org" = "B"\n'
+    senders = spf + '[domains.senders]\n"bad key" = "C"\n'
+    fetch = "[fetch]\nport = 0\n"
+
+    assert refusal(write(tmp_path, senders + fetch)).reason is ConfigReason.INVALID_SELECTOR
+    assert refusal(write(tmp_path, spf + fetch)).reason is ConfigReason.FOREIGN_SPF_DOMAIN
+    assert refusal(write(tmp_path, ranges + fetch)).reason is ConfigReason.INVALID_IP_RANGE
 
 
 def test_an_unknown_key_in_an_entry_gets_the_suggestion_of_the_entry_keys(

@@ -44,7 +44,7 @@ from mailvigil.reports import (
     parse_report,
     read_xml,
 )
-from mailvigil.reports.ingest import FUTURE_TOLERANCE
+from mailvigil.reports.ingest import FUTURE_TOLERANCE, MAX_KEPT_BYTES_PER_RUN
 from mailvigil.reports.xmlsafe import MAX_DEPTH
 
 # The shapes of the ``conftest.py`` factories, named once so each test signature stays short.
@@ -167,6 +167,35 @@ def test_skipped_files_come_in_discovery_order(tmp_path: Path) -> None:
     result = ingest([tmp_path], "example.com")
 
     assert [entry.path.name.split("!")[0] for entry in result.skipped] == ["a", "b", "c"]
+    # The text of the refusal is the parser's, for a loose file that was opened.
+    assert {(entry.detail, entry.part) for entry in result.skipped} == {("line 1, column 0", "")}
+
+
+@pytest.mark.parametrize(
+    ("name", "content", "expected"),
+    [
+        ("a.gz", b"x", (Reason.NOT_AN_ARCHIVE, "a gzip member is cut short")),
+        (
+            "a.eml",
+            b"A" * (MAX_MESSAGE_BYTES + 1),
+            (Reason.MESSAGE_TOO_LARGE, f"{MAX_MESSAGE_BYTES + 1} bytes on disk"),
+        ),
+        (
+            "a.eml",
+            b"\n" * (MAX_LINES + 1),
+            (Reason.MESSAGE_TOO_COMPLEX, f"more than {MAX_LINES} lines"),
+        ),
+        ("a.eml", build_eml(), (Reason.NO_REPORT_ATTACHMENT, "no attachment is a report")),
+    ],
+    ids=["archive", "message-size", "message-lines", "no-attachment"],
+)
+def test_a_refusal_before_the_parser_keeps_the_reason_and_the_text_of_its_layer(
+    tmp_path: Path, name: str, content: bytes, expected: tuple[Reason, str]
+) -> None:
+    path = tmp_path / name
+    path.write_bytes(content)
+
+    assert ingest([path], "example.com").skipped == (SkippedFile(path, *expected),)
 
 
 def test_an_empty_folder_gives_an_empty_result(tmp_path: Path) -> None:
@@ -278,6 +307,17 @@ def test_the_same_report_twice_counts_one_duplicate_and_does_not_sum_records(
     assert result.duplicates == 1
 
 
+def test_every_further_copy_of_a_report_is_counted(
+    tmp_path: Path, make_report_xml: _MakeReport
+) -> None:
+    for label in ("a", "b", "c"):
+        _attachment(tmp_path, label, make_report_xml(report_id="r1"))
+
+    result = ingest([tmp_path], "example.com")
+
+    assert (len(result.reports), result.duplicates) == (1, 2)
+
+
 @pytest.mark.parametrize("report_id", ["r1", ""])
 def test_a_report_that_reuses_the_reporter_and_id_of_another_is_kept_beside_it(
     tmp_path: Path, make_report_xml: _MakeReport, make_record_xml: _MakeRecord, report_id: str
@@ -299,12 +339,16 @@ def test_a_report_that_reuses_the_reporter_and_id_of_another_is_kept_beside_it(
     assert result.duplicates == 0
 
 
+@pytest.mark.parametrize(
+    "other", [{"begin": 1790000001}, {"end": 1790086398}], ids=["begin", "end"]
+)
 def test_a_report_with_another_period_under_the_same_id_is_kept_beside_it(
-    tmp_path: Path, make_report_xml: _MakeReport
+    tmp_path: Path, make_report_xml: _MakeReport, other: dict[str, int]
 ) -> None:
-    """The period is part of what the report says, so a change in it alone is another report."""
-    _attachment(tmp_path, "a", make_report_xml(report_id="r1", begin=1790000000))
-    _attachment(tmp_path, "b", make_report_xml(report_id="r1", begin=1790000001))
+    """Both ends of the period are part of what the report says, so either alone is another one."""
+    period = {"begin": 1790000000, "end": 1790086399}
+    _attachment(tmp_path, "a", make_report_xml(report_id="r1", **period))
+    _attachment(tmp_path, "b", make_report_xml(report_id="r1", **(period | other)))
 
     result = ingest([tmp_path], "example.com")
 
@@ -491,9 +535,9 @@ def test_a_bad_attachment_is_refused_with_its_part_and_the_good_one_is_kept(
     result = ingest([path], "example.com")
 
     assert len(result.reports) == 1
-    assert [(entry.path, entry.reason, entry.part) for entry in result.skipped] == [
-        (path, Reason.MALFORMED_XML, "bad.xml")
-    ]
+    assert result.skipped == (
+        SkippedFile(path, Reason.MALFORMED_XML, "line 1, column 15", "bad.xml"),
+    )
 
 
 def test_a_damaged_zip_attachment_costs_one_entry_and_the_run_goes_on(
@@ -528,10 +572,10 @@ def test_a_mailbox_refusal_names_the_message_and_the_attachment(
     result = ingest([path], "example.com")
 
     assert len(result.reports) == 1
-    assert [(entry.reason, entry.part) for entry in result.skipped] == [
-        (Reason.NOT_AN_ARCHIVE, "#2 broken.gz"),
-        (Reason.NOT_A_REPORT, "#3"),
-    ]
+    assert result.skipped == (
+        SkippedFile(path, Reason.NOT_AN_ARCHIVE, "error", "#2 broken.gz"),
+        SkippedFile(path, Reason.NOT_A_REPORT, "the root element is not feedback", "#3"),
+    )
 
 
 def _damaged_bzip2_zip() -> bytes:
@@ -607,6 +651,17 @@ def test_an_attachment_with_no_name_is_still_told_apart_by_its_message(
     assert report.source_file == "inbox.mbox: #2"
 
 
+def test_an_attachment_with_no_name_in_a_message_file_is_named_by_the_file(
+    tmp_path: Path, make_report_xml: _MakeReport
+) -> None:
+    path = tmp_path / "one.eml"
+    path.write_bytes(build_eml((None, "xml", make_report_xml())))
+
+    (report,) = ingest([path], "example.com").reports
+
+    assert report.source_file == "one.eml"
+
+
 def test_an_oversized_message_in_a_mailbox_costs_one_entry_and_the_run_goes_on(
     tmp_path: Path, make_report_xml: _MakeReport
 ) -> None:
@@ -623,9 +678,9 @@ def test_an_oversized_message_in_a_mailbox_costs_one_entry_and_the_run_goes_on(
     result = ingest([path], "example.com")
 
     assert [report.report_id for report in result.reports] == ["before", "after"]
-    assert [(entry.path, entry.reason, entry.part) for entry in result.skipped] == [
-        (path, Reason.MESSAGE_TOO_LARGE, "#2")
-    ]
+    assert result.skipped == (
+        SkippedFile(path, Reason.MESSAGE_TOO_LARGE, f"more than {MAX_MESSAGE_BYTES} bytes", "#2"),
+    )
 
 
 def test_a_whole_eml_that_is_refused_has_no_part(tmp_path: Path) -> None:
@@ -656,9 +711,9 @@ def test_a_message_of_a_mailbox_the_reader_refuses_is_named_by_its_number(
     result = ingest([path], "example.com")
 
     assert len(result.reports) == 1
-    assert [(entry.reason, entry.part) for entry in result.skipped] == [
-        (Reason.MESSAGE_TOO_COMPLEX, "#2")
-    ]
+    assert result.skipped == (
+        SkippedFile(path, Reason.MESSAGE_TOO_COMPLEX, f"more than {MAX_LINES} lines", "#2"),
+    )
 
 
 def test_a_mailbox_that_cannot_be_opened_is_skipped_and_the_others_are_still_read(
@@ -674,7 +729,7 @@ def test_a_mailbox_that_cannot_be_opened_is_skipped_and_the_others_are_still_rea
     def open_(self: Path, *args: Any, **kwargs: Any) -> Any:
         """Open any file as usual, except ``locked``, which pretends to deny permission."""
         if self == locked:
-            raise PermissionError(13, "denied")
+            raise PermissionError(13, "denied", str(self))
         return real_open(self, *args, **kwargs)
 
     monkeypatch.setattr(Path, "open", open_)
@@ -682,9 +737,8 @@ def test_a_mailbox_that_cannot_be_opened_is_skipped_and_the_others_are_still_rea
     result = ingest([locked, good], "example.com")
 
     assert len(result.reports) == 1
-    assert [(entry.path, entry.reason, entry.part) for entry in result.skipped] == [
-        (locked, Reason.UNREADABLE, "")
-    ]
+    # The name of the error, never its message, which repeats the path.
+    assert result.skipped == (SkippedFile(locked, Reason.UNREADABLE, "PermissionError"),)
 
 
 def test_a_mailbox_that_is_not_a_regular_file_is_refused_without_being_opened(
@@ -707,9 +761,22 @@ def test_a_mailbox_that_is_not_a_regular_file_is_refused_without_being_opened(
 
     result = ingest([path], "example.com")
 
-    assert [(entry.path, entry.reason, entry.part) for entry in result.skipped] == [
-        (path, Reason.UNREADABLE, "")
-    ]
+    assert result.skipped == (SkippedFile(path, Reason.UNREADABLE, "not a regular file"),)
+
+
+@pytest.mark.parametrize("name", ["INBOX.EML", "Inbox.Mbox"])
+def test_the_suffix_of_a_mail_file_is_read_in_any_case(
+    tmp_path: Path, make_report_xml: _MakeReport, name: str
+) -> None:
+    """Discovery takes it, so reading it as a loose report would refuse a good message."""
+    path = tmp_path / name
+    message = build_eml(("a.xml", "xml", make_report_xml()))
+    path.write_bytes(message if name.endswith("EML") else build_mbox(message))
+
+    result = ingest([path], "example.com")
+
+    assert len(result.reports) == 1
+    assert result.skipped == ()
 
 
 def test_nothing_the_attachment_name_holds_survives_uncleaned(tmp_path: Path) -> None:
@@ -719,9 +786,18 @@ def test_nothing_the_attachment_name_holds_survives_uncleaned(tmp_path: Path) ->
 
     (entry,) = ingest([path], "example.com").skipped
 
-    assert entry.part.startswith("#1 ")
-    assert entry.part.isprintable()
-    assert len(entry.part) <= len("#1 ") + MAX_TEXT
+    assert entry.part == "#1 report[31m.xml"
+
+
+def test_a_long_attachment_name_is_cut_at_the_text_limit(tmp_path: Path) -> None:
+    path = tmp_path / "inbox.mbox"
+    path.write_bytes(
+        build_mbox(build_eml(("n" * (MAX_TEXT + 1) + ".xml", "xml", b"<feedback><a></feedback>")))
+    )
+
+    (entry,) = ingest([path], "example.com").skipped
+
+    assert entry.part == "#1 " + "n" * MAX_TEXT
 
 
 def test_ingesting_mail_twice_gives_equal_results(
@@ -744,23 +820,68 @@ def test_ingesting_mail_twice_gives_equal_results(
 # ---------------------------------------------------------------------------
 
 
+_NOW = datetime(2026, 10, 20, tzinfo=UTC)
+
+# The last second a report read at ``_NOW`` may end, written out: a day after the clock.
+_LAST_END = int(datetime(2026, 10, 21, tzinfo=UTC).timestamp())
+
+
+def test_the_limits_of_a_run_are_the_ones_of_the_design() -> None:
+    """Tests replace or derive from both, so the values themselves are pinned here."""
+    assert timedelta(days=1) == FUTURE_TOLERANCE
+    assert MAX_KEPT_BYTES_PER_RUN == 1_000_000_000
+
+
 def test_a_report_ending_beyond_the_tolerance_is_refused_with_a_clock(
     tmp_path: Path, make_report_xml: _MakeReport
 ) -> None:
-    """With ``now``, a report ending over a day ahead is skipped; without it nothing is checked."""
-    now = datetime(2026, 10, 20, tzinfo=UTC)
-    ahead = int((now + FUTURE_TOLERANCE).timestamp()) + 60
-    _attachment(tmp_path, "future", make_report_xml(report_id="f", begin=ahead - 3600, end=ahead))
+    """With ``now``, a day ahead is the last end accepted; without it nothing is checked."""
+    future = _attachment(
+        tmp_path,
+        "future",
+        make_report_xml(report_id="f", begin=_LAST_END - 3600, end=_LAST_END + 1),
+    )
     _attachment(
-        tmp_path, "fine", make_report_xml(report_id="ok", begin=ahead - 7200, end=ahead - 61)
+        tmp_path, "last", make_report_xml(report_id="ok", begin=_LAST_END - 3600, end=_LAST_END)
     )
 
-    checked = ingest([tmp_path], "example.com", now)
+    checked = ingest([tmp_path], "example.com", _NOW)
 
     assert [report.report_id for report in checked.reports] == ["ok"]
-    assert [skip.reason for skip in checked.skipped] == [Reason.INVALID_FIELD]
+    assert checked.skipped == (
+        SkippedFile(future, Reason.INVALID_FIELD, "invalid value in date_range/end"),
+    )
     assert len(ingest([tmp_path], "example.com").reports) == 2
-    assert timedelta(0) < FUTURE_TOLERANCE
+
+
+def test_a_report_from_the_future_in_a_message_is_refused_with_its_part(
+    tmp_path: Path, make_report_xml: _MakeReport
+) -> None:
+    path = tmp_path / "inbox.mbox"
+    future = make_report_xml(begin=_LAST_END - 3600, end=_LAST_END + 1)
+    path.write_bytes(build_mbox(build_eml(), build_eml(("f.xml", "xml", future))))
+
+    result = ingest([path], "example.com", _NOW)
+
+    assert result.skipped == (
+        SkippedFile(path, Reason.INVALID_FIELD, "invalid value in date_range/end", "#2 f.xml"),
+    )
+
+
+def test_a_report_from_the_future_is_refused_whatever_its_domain(
+    tmp_path: Path, make_report_xml: _MakeReport
+) -> None:
+    """The clock comes before the domain filter: it is an invalid file, not another domain's."""
+    _attachment(
+        tmp_path,
+        "foreign",
+        make_report_xml(domain="example.org", begin=_LAST_END - 3600, end=_LAST_END + 1),
+    )
+
+    result = ingest([tmp_path], "example.com", _NOW)
+
+    assert [skip.reason for skip in result.skipped] == [Reason.INVALID_FIELD]
+    assert result.other_domain == 0
 
 
 # ---------------------------------------------------------------------------
@@ -779,16 +900,29 @@ def test_ingesting_twice_gives_equal_results(tmp_path: Path, make_report_xml: _M
 
 
 def test_nothing_is_written_besides_the_inputs(
-    tmp_path: Path, make_report_xml: _MakeReport, make_gzip: _MakeGzip, make_zip: _MakeZip
+    tmp_path: Path,
+    make_report_xml: _MakeReport,
+    make_gzip: _MakeGzip,
+    make_zip: _MakeZip,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    _attachment(tmp_path, "a", make_report_xml())
-    _attachment(tmp_path, "b", make_gzip(make_report_xml(report_id="r2")), "gz")
-    _attachment(tmp_path, "c", make_zip({"r.xml": make_report_xml(report_id="r3")}), "zip")
-    _attachment(tmp_path, "bad", b"not xml")
+    inputs, current = tmp_path / "inputs", tmp_path / "current"
+    inputs.mkdir()
+    current.mkdir()
+    # An archive extracted by mistake lands in the current folder, so it is watched too.
+    monkeypatch.chdir(current)
+    _attachment(inputs, "a", make_report_xml())
+    _attachment(inputs, "b", make_gzip(make_report_xml(report_id="r2")), "gz")
+    _attachment(inputs, "c", make_zip({"r.xml": make_report_xml(report_id="r3")}), "zip")
+    _attachment(inputs, "bad", b"not xml")
+    message = build_eml(("r.zip", "zip", make_zip({"r.xml": make_report_xml(report_id="r4")})))
+    (inputs / "one.eml").write_bytes(message)
+    (inputs / "many.mbox").write_bytes(build_mbox(message))
     before = _snapshot(tmp_path)
 
-    ingest([tmp_path], "example.com")
+    result = ingest([inputs], "example.com")
 
+    assert (len(result.reports), result.duplicates, len(result.skipped)) == (4, 1, 1)
     assert _snapshot(tmp_path) == before
 
 

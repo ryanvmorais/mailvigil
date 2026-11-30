@@ -19,14 +19,17 @@ from __future__ import annotations
 
 import io
 import json
+import re
 import tempfile
 import unicodedata
+from collections import Counter
 from collections.abc import Callable, Mapping, Sequence
 from pathlib import Path
 from types import MappingProxyType
 from typing import cast
 from xml.sax.saxutils import escape
 
+import pytest
 from hypothesis import HealthCheck, assume, given, settings
 from hypothesis import strategies as st
 from tests.html_helpers import Page
@@ -50,7 +53,7 @@ from mailvigil.reports.mail import iter_mailbox, read_message
 from mailvigil.reports.parser import parse_report
 from mailvigil.reports.reader import Kind, read_xml_bytes
 from mailvigil.summary import summarize
-from mailvigil.text import DROPPED_CATEGORIES, clean_text, has_dropped_characters
+from mailvigil.text import clean_text, has_dropped_characters, is_within_domain
 from mailvigil.verdict import judge
 
 # The fixtures here only return a pure builder, so Hypothesis may reuse one across examples.
@@ -75,7 +78,17 @@ _SENDERS: Mapping[str, str] = MappingProxyType({"s1": "Example Mail", "selector1
 
 # The first bytes of the formats the readers sniff, so a draw often gets past the first check.
 _MAGIC = st.sampled_from(
-    (b"", b"\x1f\x8b\x08\x00", b"PK\x03\x04", b"PK\x05\x06", b"<?xml", b"<feedback>", b"From ")
+    (
+        b"",
+        b"\x1f\x8b\x08\x00",
+        b"PK\x03\x04",
+        b"PK\x05\x06",
+        b"<?xml",
+        b"<feedback>",
+        # Whole on their own: a document that is not a report and the separator of a mailbox.
+        b"<other/>",
+        b"From - Tue Oct 28 10:00:00 2025\n",
+    )
 )
 
 #: Bytes that are sometimes the start of a real format and then nonsense.
@@ -224,16 +237,19 @@ def settled[T](call: Callable[[], T]) -> T | ReportRefused:
         return refused
 
 
-def assert_typed(result: object) -> None:
+def assert_typed(result: object, expected: type) -> None:
     """
-    Check that a refusal carries a ``Reason`` and a text that is safe to print.
+    Check that a reading gave what it promises, or a refusal with a ``Reason`` and an inert text.
 
     Args:
-        result (object): What ``settled`` returned; anything that is not a refusal passes.
+        result (object): What ``settled`` returned.
+        expected (type): What the reading returns when it does not refuse.
     """
     if isinstance(result, ReportRefused):
         assert isinstance(result.reason, Reason)
-        assert isinstance(result.detail, str)
+        assert not has_dropped_characters(result.detail)
+    else:
+        assert isinstance(result, expected)
 
 
 def build_records(
@@ -283,8 +299,22 @@ def check_text(text: str) -> None:
     Args:
         text (str): The text of a command.
     """
-    assert not has_dropped_characters("".join(text.splitlines()))
-    assert all(len(line) <= _LINE_LIMIT for line in text.splitlines())
+    # ``split``, not ``splitlines``: that one also breaks at, and hides, the characters that only
+    # look like the end of a line (a vertical tab, U+0085, U+2028), which must not be there at all.
+    lines = text.split("\n")
+    assert not has_dropped_characters("".join(lines))
+    assert all(len(line) <= _LINE_LIMIT for line in lines)
+
+
+@pytest.mark.parametrize(
+    "char", ["\x0b", "\x1c", "\x85", "\u2028", "\u2029", "\u202e", "\r"], ids=ascii
+)
+def test_the_check_of_a_text_sees_every_character_that_could_move_the_cursor(char: str) -> None:
+    """The positive control of ``check_text``: a text with the character in it does not pass."""
+    check_text("a\nb\n")
+
+    with pytest.raises(AssertionError):
+        check_text(f"a{char}b\n")
 
 
 def check_page(page: str) -> None:
@@ -307,7 +337,7 @@ def check_page(page: str) -> None:
 @given(raw_bytes)
 def test_the_xml_parser_only_ever_refuses(data: bytes) -> None:
     """Arbitrary bytes give a report or a typed refusal, never another exception."""
-    assert_typed(settled(lambda: parse_report(data)))
+    assert_typed(settled(lambda: parse_report(data)), Report)
 
 
 @PURE_FIXTURES
@@ -320,14 +350,13 @@ def test_a_damaged_report_only_ever_refuses(
 ) -> None:
     """A valid report with bytes changed, repeated or cut off ends in a report or a refusal."""
     document = mutate(build_report(make_report_xml, make_record_xml, report), changes)
-    assert_typed(settled(lambda: parse_report(document)))
+    assert_typed(settled(lambda: parse_report(document)), Report)
 
 
 @given(raw_bytes, st.sampled_from(("xml", "gz", "zip")))
 def test_the_archive_reader_only_ever_refuses(data: bytes, kind: Kind) -> None:
     """Arbitrary bytes, taken as any of the three forms, come out as a document or a refusal."""
-    result = settled(lambda: read_xml_bytes(data, kind))
-    assert_typed(result)
+    assert_typed(settled(lambda: read_xml_bytes(data, kind)), bytes)
 
 
 @PURE_FIXTURES
@@ -339,19 +368,16 @@ def test_a_damaged_archive_only_ever_refuses(
     changes: list[tuple[str, int, int]],
     kind: Kind,
 ) -> None:
-    """A real gzip or zip with bytes changed ends in a document or a refusal, under the cap."""
+    """A real gzip or zip with bytes changed ends in a document or a refusal."""
     xml = make_report_xml()
     archive = make_gzip(xml) if kind == "gz" else make_zip({"report.xml": xml})
-    result = settled(lambda: read_xml_bytes(mutate(archive, changes), kind))
-    assert_typed(result)
-    if isinstance(result, bytes):
-        assert len(result) <= 5 * 1024 * 1024
+    assert_typed(settled(lambda: read_xml_bytes(mutate(archive, changes), kind)), bytes)
 
 
 @given(raw_bytes)
 def test_the_message_reader_only_ever_refuses(raw: bytes) -> None:
     """Arbitrary bytes taken as a mail message give attachments or a typed refusal."""
-    assert_typed(settled(lambda: read_message(raw)))
+    assert_typed(settled(lambda: read_message(raw)), tuple)
 
 
 @PURE_FIXTURES
@@ -363,23 +389,24 @@ def test_a_damaged_message_only_ever_refuses(
 ) -> None:
     """A real report mail with bytes changed still gives attachments or a typed refusal."""
     message = build_eml(("report.xml.gz", "gzip", make_gzip(make_report_xml())))
-    assert_typed(settled(lambda: read_message(mutate(message, changes))))
+    assert_typed(settled(lambda: read_message(mutate(message, changes))), tuple)
 
 
 @given(raw_bytes)
 def test_the_mailbox_splitter_numbers_every_message_and_never_raises(data: bytes) -> None:
-    """Whatever the bytes, the splitter yields numbered messages, each bytes or a refusal."""
+    """Any bytes at all are one message or more, numbered, each of them bytes or a refusal."""
     numbers = []
     for number, item in iter_mailbox(io.BytesIO(data)):
         numbers.append(number)
         assert isinstance(item, bytes | ReportRefused)
     assert numbers == list(range(1, len(numbers) + 1))
+    assert bool(numbers) == bool(data)
 
 
 @settings(max_examples=20)
 @given(contents=st.lists(raw_bytes, min_size=5, max_size=5))
 def test_ingestion_keeps_going_whatever_the_files_hold(contents: list[bytes]) -> None:
-    """Five files of nonsense, one per format, are five refusals or reports and never a crash."""
+    """Five files of nonsense, one per format, are each accounted for and never a crash."""
     with tempfile.TemporaryDirectory() as folder:
         paths = []
         for name, data in zip(("a.xml", "b.gz", "c.zip", "d.eml", "e.mbox"), contents, strict=True):
@@ -389,6 +416,9 @@ def test_ingestion_keeps_going_whatever_the_files_hold(contents: list[bytes]) ->
         result = ingest(paths, "example.com")
     assert isinstance(result, IngestionResult)
     assert all(isinstance(skipped.reason, Reason) for skipped in result.skipped)
+    # A mailbox may hold mail with no report, which is not said; the other four always are.
+    assert result.reports == ()
+    assert {skipped.path.name for skipped in result.skipped} >= {"a.xml", "b.gz", "c.zip", "d.eml"}
 
 
 @settings(max_examples=30, suppress_health_check=[HealthCheck.function_scoped_fixture])
@@ -470,10 +500,11 @@ def _reference_clean(value: str, limit: int) -> str:
         limit (int): The longest result.
 
     Returns:
-        str: The text with line breaks as spaces, the dropped categories removed, stripped and cut.
+        str: The text with line breaks as spaces, the four categories of ADR-6 of 002 removed,
+            stripped and cut.
     """
     spaced = value.replace("\t", " ").replace("\r", " ").replace("\n", " ")
-    kept = "".join(c for c in spaced if unicodedata.category(c) not in DROPPED_CATEGORIES)
+    kept = "".join(c for c in spaced if unicodedata.category(c) not in {"Cc", "Cf", "Zl", "Zp"})
     return kept.strip()[:limit]
 
 
@@ -486,27 +517,168 @@ def test_clean_text_leaves_nothing_a_terminal_could_obey(value: str, limit: int)
     assert cleaned == _reference_clean(value, limit)
 
 
+def _load_text(content: bytes) -> tuple[Config, ...] | ConfigError:
+    """
+    Load a configuration file with this content and return its refusal instead of raising it.
+
+    Args:
+        content (bytes): The file.
+
+    Returns:
+        tuple[Config, ...] | ConfigError: The configurations, or the typed refusal.
+    """
+    with tempfile.TemporaryDirectory() as folder:
+        path = Path(folder) / "mailvigil.toml"
+        path.write_bytes(content)
+        try:
+            return load_configs(path)
+        except ConfigError as error:
+            return error
+
+
+def _quoted(value: str) -> str:
+    """
+    Write a text as a TOML basic string, with every character as an escape.
+
+    Args:
+        value (str): The text, with no surrogate.
+
+    Returns:
+        str: The string, quotes included.
+    """
+    return '"' + "".join(f"\\U{ord(char):08x}" for char in value) + '"'
+
+
+def _table(name: str, entries: Mapping[str, str]) -> str:
+    """
+    Write one table of text values.
+
+    Args:
+        name (str): The table name.
+        entries (Mapping[str, str]): The keys and the values, any text.
+
+    Returns:
+        str: The TOML of the table.
+    """
+    rows = "".join(f"{_quoted(key)} = {_quoted(value)}\n" for key, value in entries.items())
+    return f"[{name}]\n{rows}"
+
+
+# Any text TOML can hold, so the rules of the loader meet what nobody thought of.
+_TOML_TEXT = st.text(st.characters(blacklist_categories=["Cs"]), max_size=20)
+
+# A service name, most of the time one the loader takes.
+_NAMES = st.one_of(
+    st.sampled_from(("Example Mail", "  Service Two  ", "   ", "x" * 100, "x" * 101)), _TOML_TEXT
+)
+
+
+def _config_file(
+    domain: str = "example.com",
+    senders: Mapping[str, str] = MappingProxyType({}),
+    spf: Mapping[str, str] = MappingProxyType({}),
+    ips: Mapping[str, str] = MappingProxyType({}),
+) -> bytes:
+    """
+    Write a configuration file, valid TOML whatever the texts are.
+
+    Args:
+        domain (str, optional): The ``domain`` value. Default: one the loader takes.
+        senders (Mapping[str, str], optional): The ``[senders]`` table. Default: empty.
+        spf (Mapping[str, str], optional): The ``[spf]`` table. Default: empty.
+        ips (Mapping[str, str], optional): The ``[ips]`` table. Default: empty.
+
+    Returns:
+        bytes: The file.
+    """
+    tables = _table("senders", senders) + _table("spf", spf) + _table("ips", ips)
+    return f"domain = {_quoted(domain)}\n{tables}".encode()
+
+
+#: A file that is drawn in one place and sound in the others, so nothing else refuses it first.
+config_files = st.one_of(
+    st.builds(
+        lambda domain: _config_file(domain=domain),
+        st.sampled_from((" Example.COM. ", "b\u00fccher.example", "a b.example", "a.example/x"))
+        | _TOML_TEXT,
+    ),
+    st.builds(
+        lambda senders: _config_file(senders=senders),
+        st.dictionaries(st.sampled_from(("s1", "S2", "bad key")) | _TOML_TEXT, _NAMES, max_size=2),
+    ),
+    st.builds(
+        lambda spf: _config_file(spf=spf),
+        st.dictionaries(
+            st.sampled_from(("Mail.Example.com.", "example.org", "notexample.com")) | _TOML_TEXT,
+            _NAMES,
+            max_size=2,
+        ),
+    ),
+    st.builds(
+        lambda ips: _config_file(ips=ips),
+        st.dictionaries(
+            st.sampled_from(("192.0.2.0/24", "2001:DB8::/32", "10.0.0.0/15", "2001:db8::/31"))
+            | _TOML_TEXT,
+            _NAMES,
+            max_size=2,
+        ),
+    ),
+)
+
+
+def check_config(config: Config) -> None:
+    """
+    Check what every configuration that loads promises to the layers that read it.
+
+    Args:
+        config (Config): A loaded configuration.
+    """
+    assert re.fullmatch(r"[a-z0-9-]+(\.[a-z0-9-]+)+", config.domain)
+    assert all(re.fullmatch(r"[a-z0-9._-]+", selector) for selector in config.senders)
+    assert all(is_within_domain(name, config.domain) for name in config.spf)
+    assert all(
+        network.prefixlen >= (16 if network.version == 4 else 32) for network in config.ranges
+    )
+    services = [*config.senders.values(), *config.spf.values(), *config.ranges.values()]
+    for service in services:
+        assert not has_dropped_characters(service)
+        assert service == service.strip()
+        assert 1 <= len(service) <= 100
+
+
 @given(st.binary(max_size=400))
 def test_the_configuration_loader_only_ever_refuses(data: bytes) -> None:
     """Arbitrary bytes in a configuration file give a configuration or a typed ``ConfigError``."""
-    with tempfile.TemporaryDirectory() as folder:
-        path = Path(folder) / "mailvigil.toml"
-        path.write_bytes(data)
-        try:
-            configs = load_configs(path)
-        except ConfigError:
-            return
-    assert all(config.domain == config.domain.lower() for config in configs)
+    assert isinstance(_load_text(data), tuple | ConfigError)
 
 
 @given(st.text(alphabet=_TOML_ALPHABET, max_size=120))
 def test_the_configuration_loader_handles_text_that_looks_like_toml(body: str) -> None:
-    """Text drawn from a TOML-ish alphabet reaches the validation rules, not only the parser."""
-    with tempfile.TemporaryDirectory() as folder:
-        path = Path(folder) / "mailvigil.toml"
-        path.write_text(f'domain = "example.com"\n[senders]\n{body}\n', encoding="utf-8")
-        try:
-            configs = load_configs(path)
-        except ConfigError:
+    """Text drawn from a TOML-ish alphabet is mostly not TOML, and that is a refusal too."""
+    result = _load_text(f'domain = "example.com"\n[senders]\n{body}\n'.encode())
+
+    assert isinstance(result, tuple | ConfigError)
+
+
+def test_every_configuration_that_loads_keeps_what_the_loader_promises() -> None:
+    """Valid TOML with any keys and names reaches the rules; what they let through is sound."""
+    outcomes: Counter[str] = Counter()
+
+    @settings(max_examples=200)
+    @given(config_files)
+    def check(content: bytes) -> None:
+        """Load one drawn file, check what it gave and count which way it went."""
+        result = _load_text(content)
+        if isinstance(result, ConfigError):
+            assert not has_dropped_characters(str(result))
+            outcomes["refused"] += 1
             return
-    assert all(not has_dropped_characters(name) for name in configs[0].senders.values())
+        (config,) = result
+        check_config(config)
+        for name in ("senders", "spf", "ranges"):
+            outcomes[name] += bool(getattr(config, name))
+
+    check()
+
+    # The draw reaches both ways out and every table, so the checks above did run.
+    assert all(outcomes[way] for way in ("refused", "senders", "spf", "ranges")), outcomes
