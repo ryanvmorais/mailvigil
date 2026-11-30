@@ -47,6 +47,7 @@ from mailvigil.verdict import (
     MIN_DAYS_SPANNED,
     MIN_MESSAGES,
     SILENT_AFTER,
+    SILENT_MIN_PERCENT,
     STALE_AFTER,
     Answer,
     LeftOut,
@@ -88,6 +89,7 @@ def make_summary(
     skipped: int = 0,
     duplicates: int = 0,
     other_domain: int = 0,
+    passed_over: int = 0,
     reporter_activity: tuple[ReporterActivity, ...] = (),
 ) -> Summary:
     """
@@ -113,6 +115,7 @@ def make_summary(
         skipped (int, optional): Files refused. Default: 0.
         duplicates (int, optional): Reports dropped as already seen. Default: 0.
         other_domain (int, optional): Reports of another domain. Default: 0.
+        passed_over (int, optional): Files not read for their name. Default: 0.
         reporter_activity (tuple[ReporterActivity, ...], optional): What each reporter sent.
             Default: none.
 
@@ -125,6 +128,7 @@ def make_summary(
         ),
         "duplicates": duplicates,
         "other_domain": other_domain,
+        "passed_over": passed_over,
     }
     if sources is None:
         built: list[FailingSource] = []
@@ -195,11 +199,14 @@ def note_kinds(verdict: Verdict) -> list[NoteKind]:
 
 
 def test_the_thresholds_are_the_ones_of_the_requirements() -> None:
-    """The four named constants hold the first proposal, in their documented units."""
+    """The named constants hold the values of the design, in their documented units."""
     assert MIN_DAYS_SPANNED == 28
     assert MIN_COVERAGE_PERCENT == 80
     assert MIN_MESSAGES == 100
     assert MAX_UNRECOGNIZED_PER_MILLE == 5
+    assert timedelta(days=14) == STALE_AFTER
+    assert SILENT_MIN_PERCENT == 10
+    assert timedelta(days=7) == SILENT_AFTER
 
 
 def test_the_rules_are_always_the_five_in_id_order() -> None:
@@ -214,6 +221,32 @@ def test_the_rules_are_always_the_five_in_id_order() -> None:
             RuleKind.PROBLEM,
             RuleKind.PROBLEM,
         ]
+
+
+def test_every_field_of_the_five_rules_when_all_of_them_fail() -> None:
+    """The measure, the denominator, the threshold and what is missing, rule by rule (ADR-4)."""
+    verdict = judge(
+        make_summary(days=20, with_reports=10, ok=50, recognized_failing=3, unrecognized_failing=7)
+    )
+
+    assert verdict.rules == (
+        Rule(RuleId.PERIOD, RuleKind.DATA, 20, 0, 28, True, False, 8),
+        Rule(RuleId.COVERAGE, RuleKind.DATA, 10, 20, 80, True, False, 6),
+        Rule(RuleId.VOLUME, RuleKind.DATA, 60, 0, 100, True, False, 40),
+        Rule(RuleId.RECOGNIZED_FAILURES, RuleKind.PROBLEM, 3, 0, 0, False, False, 0),
+        Rule(RuleId.UNRECOGNIZED_FAILURES, RuleKind.PROBLEM, 7, 60, 5, False, False, 0),
+    )
+
+
+def test_every_field_of_the_five_rules_when_all_of_them_pass() -> None:
+    """Nothing is missing, however far past its threshold a rule is."""
+    assert judge(make_summary(days=40, ok=2000)).rules == (
+        Rule(RuleId.PERIOD, RuleKind.DATA, 40, 0, 28, True, True, 0),
+        Rule(RuleId.COVERAGE, RuleKind.DATA, 40, 40, 80, True, True, 0),
+        Rule(RuleId.VOLUME, RuleKind.DATA, 2000, 0, 100, True, True, 0),
+        Rule(RuleId.RECOGNIZED_FAILURES, RuleKind.PROBLEM, 0, 0, 0, False, True, 0),
+        Rule(RuleId.UNRECOGNIZED_FAILURES, RuleKind.PROBLEM, 0, 2000, 5, False, True, 0),
+    )
 
 
 # ---------------------------------------------------------------------------
@@ -239,10 +272,17 @@ def test_rule_2_coverage_needs_80_percent_of_the_days(with_reports: int, passed:
     assert result.at_least is True
 
 
-def test_rule_2_boundary_is_exact_where_a_float_would_not_be() -> None:
-    """12 of 15 days is exactly 80%: integer arithmetic passes it, and 11 of 15 fails."""
-    assert rule(judge(make_summary(days=15, with_reports=12)), RuleId.COVERAGE).passed
-    assert not rule(judge(make_summary(days=15, with_reports=11)), RuleId.COVERAGE).passed
+@pytest.mark.parametrize(
+    ("days", "with_reports", "passed", "missing"),
+    [(15, 12, True, 0), (15, 11, False, 1), (44, 35, False, 1), (44, 36, True, 0), (1, 1, True, 0)],
+    ids=["exactly 80%", "73.3%", "79.5%, which rounds to 80", "81.8%", "one day of one"],
+)
+def test_rule_2_boundary_is_exact_and_never_rounded(
+    days: int, with_reports: int, passed: bool, missing: int
+) -> None:
+    """The share is compared, not its rounding, and an exact 80% lacks no day."""
+    result = rule(judge(make_summary(days=days, with_reports=with_reports)), RuleId.COVERAGE)
+    assert (result.passed, result.missing) == (passed, missing)
 
 
 def test_rule_2_missing_days_round_up() -> None:
@@ -302,6 +342,12 @@ def test_rule_5_ignores_the_failures_of_recognized_senders() -> None:
 # ---------------------------------------------------------------------------
 # The answers (RF-01, ADR-2)
 # ---------------------------------------------------------------------------
+
+
+def test_the_domain_is_the_one_of_the_summary() -> None:
+    """With reports or without: several domains are judged in one run (spec 010)."""
+    for summary in (make_summary(), Summary(domain="example.com")):
+        assert judge(dataclasses.replace(summary, domain="example.net")).domain == "example.net"
 
 
 def test_every_rule_passing_is_ready() -> None:
@@ -365,9 +411,13 @@ def test_a_summary_without_reports_is_too_early_without_dividing_by_zero() -> No
     verdict = judge(Summary(domain="example.com"))
     assert verdict.answer is Answer.TOO_EARLY
     assert verdict.deciding is RuleId.PERIOD
-    assert [r.passed for r in verdict.rules] == [False, False, False, True, True]
-    assert rule(verdict, RuleId.PERIOD).missing == 28
-    assert rule(verdict, RuleId.VOLUME).missing == 100
+    assert verdict.rules == (
+        Rule(RuleId.PERIOD, RuleKind.DATA, 0, 0, 28, True, False, 28),
+        Rule(RuleId.COVERAGE, RuleKind.DATA, 0, 0, 80, True, False, 0),
+        Rule(RuleId.VOLUME, RuleKind.DATA, 0, 0, 100, True, False, 100),
+        Rule(RuleId.RECOGNIZED_FAILURES, RuleKind.PROBLEM, 0, 0, 0, False, True, 0),
+        Rule(RuleId.UNRECOGNIZED_FAILURES, RuleKind.PROBLEM, 0, 0, 5, False, True, 0),
+    )
     assert verdict.enforcing == ""
     assert verdict.notes == ()
     assert verdict.recognized_failing == verdict.unrecognized_failing == ()
@@ -453,10 +503,17 @@ def test_fragile_traffic_gives_the_numbers() -> None:
     assert verdict.notes == (Note(NoteKind.FRAGILE, numbers=(500, 400, 2000)),)
 
 
-def test_a_partial_policy_gives_a_note() -> None:
-    """``pct`` below 100 means the policy applies to part of the mail only."""
-    verdict = judge(make_summary(pct=50))
-    assert verdict.notes == (Note(NoteKind.PARTIAL_POLICY, numbers=(50,)),)
+def test_one_fragile_message_by_dkim_is_enough_for_the_note() -> None:
+    """Either mechanism alone is fragile, and the total counts every situation."""
+    verdict = judge(make_summary(ok=1995, dkim_only=1, unrecognized_failing=4))
+    assert verdict.notes == (Note(NoteKind.FRAGILE, numbers=(1, 0, 2000)),)
+
+
+@pytest.mark.parametrize("pct", [0, 50, 99])
+def test_a_partial_policy_gives_a_note(pct: int) -> None:
+    """``pct`` below 100 means the policy applies to part of the mail only, or to none of it."""
+    verdict = judge(make_summary(pct=pct))
+    assert verdict.notes == (Note(NoteKind.PARTIAL_POLICY, numbers=(pct,)),)
 
 
 def test_a_changed_policy_gives_the_earlier_values() -> None:
@@ -471,6 +528,7 @@ def test_a_changed_policy_gives_the_earlier_values() -> None:
         ("reject", "none", "", ("none", "")),
         ("reject", "", "none", ("", "none")),
         ("none", "reject", "reject", ("reject", "reject")),
+        ("none", " REJECT ", "Quarantine ", ("reject", "quarantine")),
     ],
 )
 def test_a_subdomain_policy_that_differs_gives_a_note(
@@ -481,11 +539,13 @@ def test_a_subdomain_policy_that_differs_gives_a_note(
     assert Note(NoteKind.SUBDOMAIN_POLICY, texts=texts) in verdict.notes
 
 
-@pytest.mark.parametrize(("sp", "np"), [("", ""), ("none", ""), ("", "none"), ("NONE", " none ")])
-def test_a_subdomain_policy_equal_to_p_or_absent_gives_no_note(sp: str, np: str) -> None:
-    """Absent is not different, and the comparison ignores case and spaces."""
-    summary = make_summary(p="none", sp=sp, np=np)
-    assert NoteKind.SUBDOMAIN_POLICY not in note_kinds(judge(summary))
+@pytest.mark.parametrize("p", ["none", " NONE "])
+@pytest.mark.parametrize(
+    ("sp", "np"), [("", ""), ("none", ""), ("", "none"), (" NONE", ""), ("", " NONE")]
+)
+def test_a_subdomain_policy_equal_to_p_or_absent_gives_no_note(sp: str, np: str, p: str) -> None:
+    """Absent is not different, and the comparison ignores case and spaces on both sides."""
+    assert judge(make_summary(p=p, sp=sp, np=np)).notes == ()
 
 
 def test_quarantine_gives_its_note() -> None:
@@ -523,6 +583,16 @@ def test_a_report_older_than_two_weeks_adds_the_stale_note() -> None:
 
     assert verdict.notes == (Note(NoteKind.STALE, numbers=(20,)),)
     assert verdict.answer is judge(summary).answer
+    # why: whole days that passed, so most of a day more is still twenty
+    assert judge(summary, now + timedelta(hours=23)).notes == verdict.notes
+
+
+def test_a_report_that_ends_after_the_run_is_not_stale() -> None:
+    """A clock behind the reports, however far, is no sign of old data."""
+    summary = make_summary()
+    assert summary.period is not None
+
+    assert judge(summary, summary.period.end - timedelta(days=99)).notes == ()
 
 
 def test_the_stale_note_needs_more_than_the_limit_and_a_clock() -> None:
@@ -577,14 +647,45 @@ def test_a_large_reporter_silent_for_over_a_week_adds_the_note_for_the_largest()
 
 @pytest.mark.parametrize(
     ("messages", "silent"),
-    [(1200, SILENT_AFTER), (199, timedelta(days=30)), (0, timedelta(days=30))],
+    [
+        (1200, timedelta(days=7)),
+        (299, timedelta(days=30)),
+        (0, timedelta(days=30)),
+    ],
     ids=["silent exactly a week", "under a tenth of the messages", "no messages"],
 )
 def test_a_quiet_reporter_below_the_limits_adds_no_note(messages: int, silent: timedelta) -> None:
     """A week is allowed, and a reporter with under a tenth of the messages is not worth a line."""
-    summary = _activity(make_summary(), ("some.example.net", messages, silent))
+    plain = make_summary(ok=2990, unrecognized_failing=10)
+    summary = _activity(plain, ("some.example.net", messages, silent))
 
-    assert NoteKind.SILENT_REPORTER not in note_kinds(judge(summary))
+    assert judge(summary).notes == ()
+
+
+def test_a_reporter_at_a_tenth_silent_for_a_week_and_a_second_adds_the_note() -> None:
+    """The two limits side by side; the share is of every message, the failing ones included."""
+    plain = make_summary(ok=2990, unrecognized_failing=10)
+    summary = _activity(plain, ("some.example.net", 300, timedelta(days=7, seconds=1)))
+
+    assert judge(summary).notes == (
+        Note(NoteKind.SILENT_REPORTER, numbers=(7, 300, 3000), texts=("some.example.net",)),
+    )
+
+
+def test_a_reporter_is_silent_against_the_latest_report_and_not_against_the_run() -> None:
+    """A folder read late makes every reporter old, which is the stale note's business."""
+    summary = _activity(make_summary(), ("live.example.com", 2000, timedelta(0)))
+    assert summary.period is not None
+
+    assert note_kinds(judge(summary, summary.period.end + timedelta(days=20))) == [NoteKind.STALE]
+
+
+def test_a_summary_with_no_period_never_fails_the_notes() -> None:
+    """``judge`` takes any ``Summary``, so reporters without a period are only not compared."""
+    seen = ReporterActivity("big.example.net", 5, datetime(2026, 9, 1, tzinfo=UTC))
+    summary = Summary(domain="example.com", reporter_activity=(seen,))
+
+    assert judge(summary, datetime(2026, 10, 1, tzinfo=UTC)).notes == ()
 
 
 def test_no_note_changes_the_answer() -> None:
@@ -623,10 +724,11 @@ def test_the_policy_does_not_change_the_answer_or_the_rules(p: str) -> None:
 
 
 def test_an_unknown_policy_is_neither_reject_nor_quarantine() -> None:
-    """``?`` (a report that does not say) gives no note and is not enforcing."""
-    verdict = judge(make_summary(p="?"))
-    assert verdict.enforcing == "?"
-    assert verdict.notes == ()
+    """``?`` (a report that does not say) gives no note, and neither does a word that is near."""
+    for p in ("?", "quarantined", "quar"):
+        verdict = judge(make_summary(p=p))
+        assert verdict.enforcing == p
+        assert verdict.notes == ()
 
 
 # ---------------------------------------------------------------------------
@@ -723,6 +825,10 @@ def test_the_verdict_and_its_parts_are_frozen_and_hold_only_tuples() -> None:
     ):
         with pytest.raises(FrozenInstanceError):
             setattr(value, field, None)
+    # why: a frozen dataclass refuses a new attribute with or without slots, so only this tells
+    for value in (verdict, verdict.rules[0], verdict.notes[0], verdict.left_out):
+        assert not hasattr(value, "__dict__")
+    assert Note(NoteKind.STALE) == Note(NoteKind.STALE, (), ())
     for part in (verdict, *verdict.rules, *verdict.notes):
         for item in dataclasses.fields(part):
             assert not isinstance(getattr(part, item.name), (list, dict, set))
@@ -766,19 +872,19 @@ def test_the_verdict_module_imports_no_text_module() -> None:
 
 def test_nothing_left_out_gives_an_empty_left_out() -> None:
     """A verdict built from a clean summary counts nothing as left out."""
-    assert judge(make_summary()).left_out == LeftOut(0, 0, 0)
+    assert judge(make_summary()).left_out == LeftOut(0, 0, 0, 0)
 
 
-def test_the_three_counts_are_copied_from_the_summary() -> None:
-    """Skipped files, duplicates and reports of another domain keep their own figure."""
-    verdict = judge(make_summary(skipped=2, duplicates=3, other_domain=4))
-    assert verdict.left_out == LeftOut(skipped=2, duplicates=3, other_domain=4)
+def test_the_four_counts_are_copied_from_the_summary() -> None:
+    """Skipped files, duplicates, other domains and files passed over keep their own figure."""
+    verdict = judge(make_summary(skipped=2, duplicates=3, other_domain=4, passed_over=5))
+    assert verdict.left_out == LeftOut(skipped=2, duplicates=3, other_domain=4, passed_over=5)
 
 
 def test_a_summary_without_reports_still_carries_what_was_left_out() -> None:
     """The refused files matter most when nothing else was kept."""
-    verdict = judge(make_summary(days=0, skipped=1, duplicates=1, other_domain=1))
-    assert verdict.left_out == LeftOut(1, 1, 1)
+    verdict = judge(make_summary(days=0, skipped=1, duplicates=2, other_domain=3, passed_over=4))
+    assert verdict.left_out == LeftOut(1, 2, 3, 4)
 
 
 @pytest.mark.parametrize(
@@ -796,7 +902,8 @@ def test_what_was_left_out_changes_neither_the_answer_nor_the_rules(
 ) -> None:
     """A refused file is not a failing message: the rules and the answer ignore it."""
     plain = judge(make_summary(**kwargs))
-    left = judge(make_summary(**kwargs, skipped=5, duplicates=2, other_domain=1))
+    left = judge(make_summary(**kwargs, skipped=5, duplicates=2, other_domain=1, passed_over=3))
+    assert left.left_out == LeftOut(5, 2, 1, 3)
     assert dataclasses.replace(left, left_out=LeftOut()) == plain
 
 
@@ -809,10 +916,10 @@ def test_a_ready_verdict_stays_ready_with_skipped_files() -> None:
 
 def test_left_out_is_frozen_and_a_hand_built_verdict_need_not_pass_one() -> None:
     """``LeftOut`` cannot be assigned to, and ``Verdict.left_out`` has a default of nothing."""
-    left_out = LeftOut(1, 2, 3)
+    left_out = LeftOut(1, 2, 3, 4)
     with pytest.raises(FrozenInstanceError):
         left_out.skipped = 9  # type: ignore[misc]
-    assert LeftOut() == LeftOut(0, 0, 0)
+    assert LeftOut() == LeftOut(0, 0, 0, 0)
     verdict = judge(make_summary())
     hand_built = Verdict(
         domain=verdict.domain,
@@ -859,7 +966,7 @@ def test_the_worst_answer_of_one_verdict_is_its_own() -> None:
 
 
 def test_the_worst_answer_of_nothing_is_a_callers_mistake() -> None:
-    with pytest.raises(ValueError, match="at least one"):
+    with pytest.raises(ValueError, match=r"^worst_answer needs at least one verdict$"):
         worst_answer([])
 
 
@@ -1006,6 +1113,35 @@ def test_the_walk_goes_past_an_organization_the_answer_does_not_rest_on() -> Non
             ("small.example.org", "too_early"),
         )
     ]
+
+
+def test_the_failures_an_organization_takes_with_it_are_not_held_against_the_others() -> None:
+    """Ten failures of 2000 messages pass; over the 110 left they would not, but they left too."""
+    summary = _resting(
+        make_summary(ok=1990, unrecognized_failing=10),
+        _without("big.example.net", 1890, total=110, unrecognized=0),
+        _without("small.example.org", 110, total=1890, unrecognized=9),
+    )
+
+    assert judge(summary).answer is Answer.READY
+    assert _reliance(judge(summary)) == []
+
+
+def test_every_measure_of_an_entry_reaches_its_rule() -> None:
+    """Rule 4 as well, which no run of reports turns: the entry says it, so the note names it."""
+    entry = dataclasses.replace(_without("big.example.net", 1500), recognized_failing=1)
+
+    assert _reliance(judge(_resting(make_summary(), entry))) == [
+        Note(NoteKind.REPORTER_RELIANCE, (1500, 2000, 1, 4), ("big.example.net", "not_ready"))
+    ]
+
+
+def test_the_note_holds_plain_numbers_and_words() -> None:
+    """The rule id and the answer are written as an integer and a string, not as enum members."""
+    (note,) = _reliance(judge(_resting(make_summary(), _without("big.example.net", 1500, days=2))))
+
+    assert [type(number) for number in note.numbers] == [int] * 4
+    assert [type(text) for text in note.texts] == [str] * 2
 
 
 def test_the_largest_of_two_organizations_the_answer_rests_on_is_named() -> None:

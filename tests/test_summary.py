@@ -12,6 +12,8 @@ from __future__ import annotations
 import dataclasses
 import itertools
 import random
+import tracemalloc
+from collections import Counter
 from dataclasses import FrozenInstanceError
 from datetime import UTC, date, datetime, timedelta
 from enum import StrEnum
@@ -35,11 +37,11 @@ from mailvigil.reports import (
 )
 from mailvigil.senders import Outcome
 from mailvigil.summary import (
-    MAX_EARLIER_P,
     Counts,
     DayCounts,
     FailingSource,
     Period,
+    ReporterActivity,
     SenderRow,
     Situation,
     Summary,
@@ -182,26 +184,66 @@ def test_counts_derive_fragile_and_total() -> None:
     assert counts.total == 11
 
 
-@pytest.mark.parametrize(
-    "instance",
-    [
-        Counts(),
-        SenderRow(Outcome.UNKNOWN),
-        FailingSource(Outcome.UNKNOWN, "192.0.2.1", 1),
-        DayCounts(_BEGIN.date()),
-        Period(_BEGIN, _END, _BEGIN.date(), _END.date(), 1, 1),
-        Summary("example.com"),
-        WithoutReporter("reporter.example.net", 0, 0, 0, 0, 0, 0),
-    ],
-    ids=["Counts", "SenderRow", "FailingSource", "DayCounts", "Period", "Summary", "Without"],
+# One instance of each part, so the parameters and their ids come from one list.
+_MODEL = (
+    Counts(),
+    SenderRow(Outcome.UNKNOWN),
+    FailingSource(Outcome.UNKNOWN, "192.0.2.1", 1),
+    DayCounts(_BEGIN.date()),
+    Period(_BEGIN, _END, _BEGIN.date(), _END.date(), 1, 1),
+    ReporterActivity("reporter.example.net", 0, _END),
+    Summary("example.com"),
+    WithoutReporter("reporter.example.net", 0, 0, 0, 0, 0, 0),
 )
-def test_every_part_of_the_model_is_frozen(instance: object) -> None:
+
+
+@pytest.mark.parametrize("instance", _MODEL, ids=[type(part).__name__ for part in _MODEL])
+def test_every_part_of_the_model_is_frozen_and_has_slots(instance: object) -> None:
     """Assigning to a field of the model raises, so a summary cannot change under a reader."""
     # why: ``fields`` wants a dataclass instance and the test passes any part of the model
     first = dataclasses.fields(instance)[0].name  # type: ignore[arg-type]
 
     with pytest.raises(FrozenInstanceError):
         setattr(instance, first, None)
+    # why: a frozen dataclass refuses a new attribute with or without slots, so only this tells
+    assert not hasattr(instance, "__dict__")
+
+
+def test_a_part_built_with_its_required_fields_only_is_empty() -> None:
+    """Every default is zero, empty or ``None``: nothing is counted that nobody reported."""
+    zero = (0, 0, 0, 0)
+    day = date(2026, 10, 1)
+
+    assert dataclasses.astuple(Counts()) == zero
+    row = dataclasses.astuple(SenderRow(Outcome.UNKNOWN))
+    assert row == (Outcome.UNKNOWN, "", "", (), zero, ())
+    source = dataclasses.astuple(FailingSource(Outcome.UNKNOWN, "192.0.2.1", 1))
+    assert source == (Outcome.UNKNOWN, "192.0.2.1", 1, "", (), (), (), (), ())
+    assert dataclasses.astuple(DayCounts(day)) == (day, 0, zero)
+    assert dataclasses.asdict(Summary("example.com")) == {
+        "domain": "example.com",
+        "selectors_configured": 0,
+        "spf_domains_configured": 0,
+        "ip_ranges_configured": 0,
+        "reports": 0,
+        "reporters": 0,
+        "period": None,
+        "policy": None,
+        "earlier_p": (),
+        "totals": {"ok": 0, "dkim_only": 0, "spf_only": 0, "failing": 0},
+        "recognized_messages": 0,
+        "senders": (),
+        "failing": (),
+        "skipped": (),
+        "skipped_by_reason": (),
+        "duplicates": 0,
+        "other_domain": 0,
+        "passed_over": 0,
+        "days": (),
+        "covered": (),
+        "reporter_activity": (),
+        "without_reporter": (),
+    }
 
 
 def test_summary_has_the_fields_of_the_design_and_no_display_text() -> None:
@@ -271,8 +313,20 @@ def test_every_collection_of_a_summary_is_a_tuple() -> None:
         ("fail", "fail", Situation.FAILING),
         ("", "", Situation.FAILING),
         ("error", "softfail", Situation.FAILING),
+        ("passed", "bypass", Situation.FAILING),
+        ("pa\u017f\u017f", "pa\u00df", Situation.FAILING),
     ],
-    ids=["both", "dkim-only", "spf-only", "dkim-only-spf-missing", "neither", "empty", "other"],
+    ids=[
+        "both",
+        "dkim-only",
+        "spf-only",
+        "dkim-only-spf-missing",
+        "neither",
+        "empty",
+        "other",
+        "words that hold pass",
+        "letters that fold to pass",
+    ],
 )
 def test_a_record_is_ok_fragile_or_failing(dkim: str, spf: str, expected: Situation) -> None:
     """Both is ``ok``, one is ``fragile``, none (or a missing result) is ``failing``."""
@@ -331,10 +385,25 @@ def test_one_address_under_two_outcomes_is_two_rows_without_a_service() -> None:
     foreign = record(ip="203.0.113.50", dkim=(signed("newsletter", "example.org"),))
     unsigned = record(ip="203.0.113.50")
 
-    summary = summary_of(foreign, unsigned)
+    for order in itertools.permutations((foreign, unsigned)):
+        summary = summary_of(*order)
 
-    assert {row.outcome for row in summary.senders} == {Outcome.FOREIGN_DOMAIN, Outcome.UNKNOWN}
-    assert all(row.service == "" and row.source_ip == "203.0.113.50" for row in summary.senders)
+        assert [(row.outcome, row.service, row.source_ip) for row in summary.senders] == [
+            (Outcome.FOREIGN_DOMAIN, "", "203.0.113.50"),
+            (Outcome.UNKNOWN, "", "203.0.113.50"),
+        ]
+
+
+def test_two_recognized_services_are_two_rows_and_a_tie_goes_to_the_name() -> None:
+    """A row is one service: the messages of one never land on another."""
+    mailer = record(ip="192.0.2.10", dkim=(signed("newsletter"),))
+    mail = record(ip="198.51.100.5", dkim=(signed("mailbox"),))
+
+    for order in itertools.permutations((mailer, mail)):
+        assert [(row.service, row.counts.total) for row in summary_of(*order).senders] == [
+            ("Example Mail", 10),
+            ("Example Mailer", 10),
+        ]
 
 
 def test_a_row_that_is_not_known_lists_its_selectors_sorted() -> None:
@@ -345,6 +414,14 @@ def test_a_row_that_is_not_known_lists_its_selectors_sorted() -> None:
     )
 
     assert summary.senders[0].selectors == ("mailbox", "newsletter")
+
+
+def test_a_row_and_a_source_with_no_configured_selector_list_none() -> None:
+    """Nothing was borrowed, so there is no name, not even an empty one."""
+    summary = summary_of(failing_record(ip="203.0.113.50", dkim=(signed("other"),)))
+
+    assert summary.senders[0].selectors == ()
+    assert summary.failing[0].selectors == ()
 
 
 def test_a_known_row_lists_no_selectors() -> None:
@@ -458,8 +535,13 @@ def test_a_failing_source_is_listed_once_per_address_with_its_messages() -> None
 
 def test_a_source_with_no_failing_message_is_not_listed() -> None:
     """Fragile and ok traffic is in the rows, not in the failures."""
-    summary = summary_of(record(), record(spf_evaluated="fail", ip="203.0.113.7"))
+    summary = summary_of(
+        record(),
+        record(spf_evaluated="fail", ip="203.0.113.7"),
+        record(dkim_evaluated="fail", ip="203.0.113.8"),
+    )
 
+    assert summary.totals == Counts(ok=10, dkim_only=10, spf_only=10)
     assert summary.failing == ()
 
 
@@ -478,11 +560,36 @@ def test_a_known_service_failing_from_two_addresses_gives_two_sources() -> None:
     assert all(source.outcome is Outcome.KNOWN for source in summary.failing)
 
 
+def test_a_known_failing_source_carries_no_hint() -> None:
+    """The selectors and the SPF domains help to name a sender, and this one has a name."""
+    summary = summary_of(
+        failing_record(dkim=(signed(),), spf=(SpfResult("bounce.example.com", "pass"),))
+    )
+
+    source = summary.failing[0]
+    assert (source.service, source.selectors, source.spf_domains) == ("Example Mailer", (), ())
+
+
 def test_a_passing_signature_that_did_not_count_is_unaligned() -> None:
     """The signature passed, but for another domain: the usual third-party case."""
     summary = summary_of(failing_record(dkim=(signed("other", "example.org"),)))
 
     assert summary.failing[0].dkim == ("unaligned",)
+
+
+@pytest.mark.parametrize(
+    "results",
+    [(" PASS ",), ("fail", "pass"), ("pass", "fail"), ("fail", "fail", "pass")],
+    ids=["spelled otherwise", "second", "first", "third"],
+)
+def test_one_passing_block_is_enough_for_unaligned(results: tuple[str, ...]) -> None:
+    """Every block is read, and ``pass`` is the same word as in the evaluated results."""
+    dkim = tuple(DkimResult("example.org", "other", result) for result in results)
+    spf = tuple(SpfResult("example.net", result) for result in results)
+
+    source = summary_of(failing_record(dkim=dkim, spf=spf)).failing[0]
+
+    assert (source.dkim, source.spf) == (("unaligned",), ("unaligned",))
 
 
 def test_blocks_that_all_failed_are_a_failed_check() -> None:
@@ -517,6 +624,46 @@ def test_two_records_of_one_source_collect_every_reason_sorted() -> None:
     )
 
     assert summary.failing[0].dkim == ("fail", "none", "unaligned")
+
+
+def test_the_records_of_one_source_add_up_in_every_field() -> None:
+    """The selectors, the SPF reasons, the SPF domains and the overrides of all of them, sorted."""
+    # why: a set of two comes out sorted by chance half of the time, and one of eight does not
+    letters = "hcafbged"
+    cfg = config(dict.fromkeys(letters, "Example Mailer"))
+    records = [
+        failing_record(
+            ip="203.0.113.50",
+            count=1,
+            dkim=(signed(letter, "example.org"),),
+            spf=(SpfResult(f"{letter}.example.com", "pass"),),
+            reasons=(OverrideReason(type=f" type-{letter} ", comment=""),),
+        )
+        for letter in letters
+    ]
+    for spf in ((SpfResult("z.example.com", "fail"),), ()):
+        records.append(dataclasses.replace(records[0], spf=spf, override_reasons=()))
+
+    for order in (records, records[::-1]):
+        summary = summary_of(*order, cfg=cfg)
+
+        assert summary.failing == (
+            FailingSource(
+                Outcome.FOREIGN_DOMAIN,
+                "203.0.113.50",
+                10,
+                selectors=tuple("abcdefgh"),
+                dkim=("unaligned",),
+                spf=("fail", "none", "unaligned"),
+                override_reasons=tuple(f"type-{letter}" for letter in "abcdefgh"),
+                spf_domains=tuple(f"{letter}.example.com" for letter in "abcdefgh"),
+            ),
+        )
+        (row,) = summary.senders
+        assert (row.selectors, row.spf_domains) == (
+            summary.failing[0].selectors,
+            summary.failing[0].spf_domains,
+        )
 
 
 def test_override_reason_types_are_kept_and_the_comment_is_not() -> None:
@@ -562,6 +709,31 @@ def test_failing_sources_are_ordered_by_messages_then_label() -> None:
         "203.0.113.1",
         "203.0.113.9",
     ]
+
+
+def test_a_tie_between_failing_sources_goes_by_label_then_address_then_outcome() -> None:
+    """The label is the service of a recognized source and the address of the others (RNF-05)."""
+    cfg = config({"newsletter": "1st Example", "mailbox": "Example Mail"})
+    unknown = "203.0.113.50"
+    records = (
+        failing_record(ip="198.51.100.9", dkim=(signed("newsletter"),)),
+        failing_record(ip="198.51.100.5", dkim=(signed("newsletter"),)),
+        failing_record(ip="192.0.2.10", dkim=(signed("mailbox"),)),
+        failing_record(ip=unknown, dkim=(signed("newsletter", "example.org"),)),
+        failing_record(ip=unknown),
+    )
+
+    for order in itertools.permutations(records):
+        assert [
+            (source.service, source.source_ip, source.outcome)
+            for source in summary_of(*order, cfg=cfg).failing
+        ] == [
+            ("1st Example", "198.51.100.5", Outcome.KNOWN),
+            ("1st Example", "198.51.100.9", Outcome.KNOWN),
+            ("", unknown, Outcome.FOREIGN_DOMAIN),
+            ("", unknown, Outcome.UNKNOWN),
+            ("Example Mail", "192.0.2.10", Outcome.KNOWN),
+        ]
 
 
 # ---------------------------------------------------------------------------
@@ -668,6 +840,15 @@ def test_a_report_of_one_day_touches_one_day_however_the_reporter_ends_it(end: d
     assert period.last_day == date(2026, 10, 1)
 
 
+def test_a_report_that_ends_one_second_after_midnight_touches_the_next_day() -> None:
+    """The end is exclusive by the smallest step, not by a tolerance."""
+    period = summary_of_reports(dated(at(1), at(2, 0, 0, 1))).period
+
+    assert period is not None
+    assert period.last_day == date(2026, 10, 2)
+    assert (period.days_spanned, period.days_with_reports) == (2, 1)
+
+
 def test_a_report_that_crosses_midnight_touches_two_days() -> None:
     """Each day a report touches counts."""
     period = summary_of_reports(dated(at(1, 12), at(2, 12))).period
@@ -727,6 +908,63 @@ def test_a_zero_length_period_spans_its_day_but_covers_nothing() -> None:
     assert (period.days_spanned, period.days_with_reports) == (1, 0)
 
 
+def test_a_zero_length_period_at_midnight_is_on_the_day_that_begins() -> None:
+    """The exclusive end must not put it on the day before."""
+    summary = summary_of_reports(dated(at(7), at(7)))
+
+    assert summary.period == Period(at(7), at(7), date(2026, 10, 7), date(2026, 10, 7), 1, 0)
+    assert summary.covered == ()
+
+
+def test_a_period_that_covers_neither_of_its_two_days_enough_covers_nothing() -> None:
+    """From 18:00 to 06:00: six hours of each, and no whole day between them."""
+    summary = summary_of_reports(dated(at(1, 18), at(2, 6)))
+
+    assert summary.covered == ()
+    assert summary.period is not None
+    assert (summary.period.days_spanned, summary.period.days_with_reports) == (2, 0)
+
+
+@pytest.mark.parametrize(
+    ("begin", "days"), [(at(1, 12), 1), (at(1, 12, 0, 1), 0)], ids=["half", "a second less"]
+)
+def test_exactly_half_of_the_first_or_last_day_is_enough(begin: datetime, days: int) -> None:
+    """An edge of the period is partial whatever arrived, so twelve hours count (ADR-8)."""
+    period = summary_of_reports(dated(begin, at(2))).period
+
+    assert period is not None
+    assert (period.days_spanned, period.days_with_reports) == (1, days)
+
+
+@pytest.mark.parametrize(
+    ("end", "days"), [(at(2, 12), 2), (at(2, 12, 0, 1), 3)], ids=["half", "a second more"]
+)
+def test_a_day_inside_the_period_needs_more_than_half(end: datetime, days: int) -> None:
+    """Twelve hours are not enough inside the period, and one second more is (ADR-8)."""
+    period = summary_of_reports(dated(at(1), end, "1"), dated(at(3), at(4), "2")).period
+
+    assert period is not None
+    assert (period.days_spanned, period.days_with_reports) == (3, days)
+
+
+def test_the_hour_between_two_periods_is_not_covered() -> None:
+    """Six hours and five hours are eleven, whatever little time is between them."""
+    summary = summary_of_reports(dated(at(5), at(5, 6), "1"), dated(at(5, 7), at(5, 12), "2"))
+
+    assert summary.covered == ()
+
+
+def test_the_minutes_after_midnight_count_on_the_day_they_fall() -> None:
+    """Half an hour of a long report completes a day another report covers for 11 h 45 min."""
+    short = dated(at(2, 12), at(2, 23, 45), "2")
+
+    alone = summary_of_reports(dated(at(1), at(2), "1"), short)
+    completed = summary_of_reports(dated(at(1), at(2, 0, 30), "1"), short)
+
+    assert alone.covered == ((date(2026, 10, 1), date(2026, 10, 1)),)
+    assert completed.covered == ((date(2026, 10, 1), date(2026, 10, 2)),)
+
+
 def test_a_missing_report_leaves_its_day_uncovered_when_reports_do_not_start_at_midnight() -> None:
     """Reports from 14:00 to 14:00 with the middle one missing: the day it covered is a hole."""
     period = summary_of_reports(
@@ -759,28 +997,39 @@ def test_the_days_between_the_ends_of_a_long_period_are_covered_whole() -> None:
 
 def test_reporter_activity_sums_messages_and_keeps_the_last_end() -> None:
     """The reporter with most messages comes first; ties are broken by name."""
-    summary = summary_of_reports(
+    reports = (
         with_messages(at(1), at(2), "1", ("pass", "pass", 3)),
         with_messages(at(9), at(10), "2", ("pass", "pass", 4)),
         dated(at(5), at(6), "3", "b.example.org"),
+        dated(at(7), at(8), "4", "a.example.org"),
     )
 
-    assert [(a.name, a.messages, a.last_end) for a in summary.reporter_activity] == [
-        ("reporter.example.net", 7, at(10)),
-        ("b.example.org", 0, at(6)),
-    ]
+    for order in itertools.permutations(reports):
+        assert summary_of_reports(*order).reporter_activity == (
+            ReporterActivity("reporter.example.net", 7, at(10)),
+            ReporterActivity("a.example.org", 0, at(8)),
+            ReporterActivity("b.example.org", 0, at(6)),
+        )
 
 
 def test_a_period_of_five_hundred_years_is_summarized_at_once() -> None:
     """No structure grows with the length of a period (RNF-09)."""
     begin = at(1)
     end = begin.replace(year=2526)
+    reports = (dated(begin, end, "1"), dated(at(1), at(2), "2"))
 
-    period = summary_of_reports(dated(begin, end, "1"), dated(at(1), at(2), "2")).period
+    tracemalloc.start()
+    try:
+        period = summary_of_reports(*reports).period
+        _now, peak = tracemalloc.get_traced_memory()
+    finally:
+        tracemalloc.stop()
 
     assert period is not None
-    assert period.days_spanned == (end - begin).days
+    assert period.days_spanned == (end - begin).days == 182_621
     assert period.days_with_reports == period.days_spanned
+    # why: one entry per day, however small, would take megabytes; two reports take a few KB
+    assert peak < 200_000
 
 
 # ---------------------------------------------------------------------------
@@ -973,6 +1222,7 @@ def test_a_report_with_no_messages_still_counts_on_its_day() -> None:
     summary = summary_of_reports(with_messages(at(2), at(3), "1", ("pass", "pass", 0)))
 
     assert summary.days == (DayCounts(date(2026, 10, 2), 1, Counts()),)
+    assert summary_of_reports(dated(at(2), at(3))).days == summary.days
 
 
 # ---------------------------------------------------------------------------
@@ -1010,26 +1260,61 @@ def test_a_changed_policy_lists_the_earlier_values_oldest_first_without_repeats(
         assert summary.earlier_p == ("none", "quarantine")
 
 
-def test_a_late_report_without_messages_does_not_set_the_policy() -> None:
-    """It says nothing about the mail, so the latest report that counted a message decides."""
-    counted = dataclasses.replace(dated(at(1), at(2), "1", p="none"), records=(record(),))
-    empty = dated(at(4), at(5), "2", p="reject")
+@pytest.mark.parametrize("empty", [(), (record(count=0),)], ids=["no record", "record of zero"])
+def test_a_report_without_messages_takes_no_part_in_the_policy(empty: tuple[Record, ...]) -> None:
+    """It says nothing about the mail; one message is enough for a report to take part."""
+    reports = (
+        dataclasses.replace(dated(at(1), at(2), "1", p="reject"), records=empty),
+        dataclasses.replace(dated(at(2), at(3), "2", p="none"), records=(record(count=1),)),
+        dataclasses.replace(dated(at(4), at(5), "3", p="quarantine"), records=empty),
+    )
 
-    for order in itertools.permutations((counted, empty)):
+    for order in itertools.permutations(reports):
         summary = summary_of_reports(*order)
         assert summary.policy is not None
         assert (summary.policy.p, summary.earlier_p) == ("none", ())
 
 
+@pytest.mark.parametrize(
+    ("older", "latest"),
+    [
+        (
+            dated(at(3), at(5), "9", "z.example.net", "none"),
+            dated(at(1), at(6), "1", "a.example.net", "reject"),
+        ),
+        (
+            dated(at(1), at(6), "9", "z.example.net", "none"),
+            dated(at(3), at(6), "1", "a.example.net", "reject"),
+        ),
+        (
+            dated(at(1), at(6), "9", "a.example.net", "none"),
+            dated(at(1), at(6), "1", "z.example.net", "reject"),
+        ),
+        (
+            dated(at(1), at(6), "1", "a.example.net", "none"),
+            dated(at(1), at(6), "9", "a.example.net", "reject"),
+        ),
+    ],
+    ids=["end", "begin", "reporter", "report id"],
+)
+def test_the_latest_report_is_by_end_then_begin_then_reporter_then_id(
+    older: Report, latest: Report
+) -> None:
+    """Each field decides only a tie of the ones before it, whatever the order of the input."""
+    for order in itertools.permutations((older, latest)):
+        summary = summary_of_reports(*order)
+        assert summary.policy is not None
+        assert (summary.policy.p, summary.earlier_p) == ("reject", ("none",))
+
+
 def test_the_earlier_values_keep_the_latest_ones_up_to_the_cap() -> None:
-    """The values are text of the reports, so how many are kept does not depend on them."""
-    values = [f"value-{i}" for i in range(MAX_EARLIER_P + 2)]
-    reports = [dated(at(i + 1), at(i + 2), str(i), p=value) for i, value in enumerate(values)]
+    """At most five (the JSON contract says so), however many values the reports carry."""
+    reports = [dated(at(i), at(i + 1), str(i), p=f"value-{i}") for i in range(1, 8)]
     reports.append(dated(at(20), at(21), "latest", p="reject"))
 
     summary = summary_of_reports(*reports)
 
-    assert summary.earlier_p == tuple(values[-MAX_EARLIER_P:])
+    assert summary.earlier_p == ("value-3", "value-4", "value-5", "value-6", "value-7")
 
 
 def test_a_policy_that_never_changed_has_no_earlier_values() -> None:
@@ -1057,6 +1342,14 @@ def test_the_selectors_configured_are_counted() -> None:
     summary = summarize(IngestionResult(), config({"a": "A", "b": "B", "c": "C"}))
 
     assert summary.selectors_configured == 3
+
+
+def test_the_domain_is_the_one_of_the_configuration() -> None:
+    """Whatever the domain, with reports or without."""
+    cfg = Config("example.net", MappingProxyType({}))
+
+    assert summarize(IngestionResult(), cfg).domain == "example.net"
+    assert summary_of(record(), cfg=cfg).domain == "example.net"
 
 
 def test_no_reports_gives_zero_totals_and_no_period_or_policy() -> None:
@@ -1088,23 +1381,24 @@ def skipped(name: str, reason: Reason = Reason.NOT_A_REPORT) -> SkippedFile:
     return SkippedFile(Path(name), reason, "")
 
 
-def test_duplicates_and_other_domains_are_copied_also_at_zero() -> None:
+def test_what_the_ingestion_dropped_is_copied_also_at_zero() -> None:
     """A line saying nothing was left out is information."""
     empty = summarize(IngestionResult(), config())
-    assert (empty.duplicates, empty.other_domain) == (0, 0)
+    assert (empty.duplicates, empty.other_domain, empty.passed_over) == (0, 0, 0)
 
-    summary = summarize(IngestionResult(duplicates=3, other_domain=2), config())
+    result = IngestionResult(duplicates=3, other_domain=2, passed_over=4)
+    summary = summarize(result, config())
 
-    assert (summary.duplicates, summary.other_domain) == (3, 2)
+    assert (summary.duplicates, summary.other_domain, summary.passed_over) == (3, 2, 4)
 
 
 def test_skipped_files_are_ordered_by_path_whatever_the_input_order() -> None:
     """Discovery order must not reach the output (RNF-05)."""
-    files = (skipped("b.xml"), skipped("a.xml"), skipped("c.xml"))
+    files = (skipped("one/z.xml"), skipped("two/a.xml"), skipped("two/b.xml"))
 
     for order in itertools.permutations(files):
-        summary = summarize(IngestionResult(skipped=order), config())
-        assert [str(file.path) for file in summary.skipped] == ["a.xml", "b.xml", "c.xml"]
+        # why: the whole path decides, so a file of the first folder comes before any of the second
+        assert summarize(IngestionResult(skipped=order), config()).skipped == files
 
 
 def test_skipped_files_are_counted_per_reason_most_frequent_first() -> None:
@@ -1128,6 +1422,17 @@ def test_skipped_files_are_counted_per_reason_most_frequent_first() -> None:
         (Reason.MALFORMED_XML, 2),
         (Reason.UNREADABLE, 1),
     )
+
+
+def test_two_reasons_with_the_same_count_are_ordered_by_their_value() -> None:
+    """Whatever the order the files were found in."""
+    files = (skipped("1.xml", Reason.UNREADABLE), skipped("2.xml", Reason.MALFORMED_XML))
+
+    for order in itertools.permutations(files):
+        assert summarize(IngestionResult(skipped=order), config()).skipped_by_reason == (
+            (Reason.MALFORMED_XML, 1),
+            (Reason.UNREADABLE, 1),
+        )
 
 
 def test_nothing_skipped_has_no_reasons() -> None:
@@ -1158,10 +1463,16 @@ def test_an_unrecognized_row_lists_the_spf_domains_that_passed_under_the_owner_s
     """These are the domains the owner could copy into `[spf]`."""
     summary = summary_of(
         record(ip="203.0.113.50", spf=(spf_pass("b.example.com"), spf_pass("A.example.com."))),
-        record(ip="203.0.113.50", spf=(spf_pass("c.example.com"),)),
+        record(ip="203.0.113.50", spf=(spf_pass("c.example.com", " PASS "),)),
+        record(ip="203.0.113.50", spf=(spf_pass("example.com"),)),
     )
 
-    assert summary.senders[0].spf_domains == ("a.example.com", "b.example.com", "c.example.com")
+    assert summary.senders[0].spf_domains == (
+        "a.example.com",
+        "b.example.com",
+        "c.example.com",
+        "example.com",
+    )
 
 
 def test_spf_domains_that_failed_or_are_not_the_owners_are_not_listed() -> None:
@@ -1169,7 +1480,12 @@ def test_spf_domains_that_failed_or_are_not_the_owners_are_not_listed() -> None:
     summary = summary_of(
         record(
             ip="203.0.113.50",
-            spf=(spf_pass("a.example.com", "fail"), spf_pass("mailer.example.net"), spf_pass("")),
+            spf=(
+                spf_pass("a.example.com", "fail"),
+                spf_pass("mailer.example.net"),
+                spf_pass("notexample.com"),
+                spf_pass(""),
+            ),
         )
     )
 
@@ -1215,7 +1531,7 @@ def test_the_summary_counts_what_the_configuration_maps() -> None:
         "example.com",
         MappingProxyType({"newsletter": "Example Mailer"}),
         spf=MappingProxyType({"a.example.com": "A", "b.example.com": "B"}),
-        ranges=MappingProxyType({ip_network("192.0.2.0/24"): "C"}),
+        ranges=MappingProxyType({ip_network(f"192.0.2.{n}/32"): "C" for n in range(3)}),
     )
     summary = summary_of(cfg=cfg)
 
@@ -1223,7 +1539,7 @@ def test_the_summary_counts_what_the_configuration_maps() -> None:
         summary.selectors_configured,
         summary.spf_domains_configured,
         summary.ip_ranges_configured,
-    ) == (1, 2, 1)
+    ) == (1, 2, 3)
 
 
 # ---------------------------------------------------------------------------
@@ -1283,11 +1599,14 @@ def oracle(reports: tuple[Report, ...]) -> tuple[WithoutReporter, ...]:
     return tuple(entries)
 
 
-# The three kinds of record the rules tell apart: a failure under a recognized sender (rule 4), a
-# failure from an unknown address (rule 5) and messages that pass (only the volume, rule 3).
+# The kinds of record the rules tell apart: a failure under a recognized sender (rule 4), a failure
+# from an unknown address (rule 5) and messages that pass, by both mechanisms or by one of them
+# (only the volume, rule 3).
 _KNOWN_FAIL = failing_record(count=3, dkim=(signed(),))
 _UNKNOWN_FAIL = failing_record(ip="203.0.113.9", count=2)
 _OK = record(count=5)
+_DKIM_ONLY = record(count=7, spf_evaluated="fail")
+_SPF_ONLY = record(count=11, dkim_evaluated="fail", dkim=(signed(),))
 
 # The report sets of the design (Tests), each checked entry by entry against the oracle.
 _REPORT_SETS: dict[str, tuple[Report, ...]] = {
@@ -1326,6 +1645,11 @@ _REPORT_SETS: dict[str, tuple[Report, ...]] = {
         by(_B, at(1), at(2), "2", _UNKNOWN_FAIL, _KNOWN_FAIL),
         by(_C, at(2), at(3), "3", _UNKNOWN_FAIL),
     ),
+    "messages that pass by one mechanism only": (
+        by(_A, at(1), at(2), "1", _DKIM_ONLY, _SPF_ONLY),
+        by(_B, at(1), at(2), "2", _SPF_ONLY, _UNKNOWN_FAIL),
+        by(_C, at(1), at(2), "3", _DKIM_ONLY),
+    ),
     "reports that do not start at midnight": (
         by(_A, at(1, 6), at(2, 6), "1", _OK),
         by(_B, at(2, 6), at(3, 6), "2", _OK),
@@ -1363,7 +1687,8 @@ def random_reports(seed: int) -> tuple[Report, ...]:
     for index in range(rng.randint(1, 12)):
         begin = at(1) + timedelta(hours=rng.randrange(14 * 24))
         end = begin + timedelta(hours=rng.choice((0, 1, 6, 11, 12, 13, 24, 25, 48, 100)))
-        records = rng.sample((_OK, _KNOWN_FAIL, _UNKNOWN_FAIL, record(count=0)), rng.randint(0, 3))
+        kinds = (_OK, _KNOWN_FAIL, _UNKNOWN_FAIL, _DKIM_ONLY, _SPF_ONLY, record(count=0))
+        records = rng.sample(kinds, rng.randint(0, 3))
         reporter = rng.choice((_A, _B, _C, "d.example.org"))
         reports.append(by(reporter, begin, end, str(index), *records))
     return tuple(reports)
@@ -1377,6 +1702,36 @@ def test_the_measures_without_each_organization_agree_with_the_oracle_on_random_
     reports = random_reports(seed)
 
     assert summary_of_reports(*reports).without_reporter == oracle(reports)
+
+
+def test_the_random_runs_reach_every_case_the_oracle_is_there_for() -> None:
+    """Agreeing on runs where nothing happens would prove nothing, so each case must occur."""
+    seen: Counter[str] = Counter()
+    for seed in range(200):
+        reports = random_reports(seed)
+        summary = summary_of_reports(*reports)
+        assert summary.period is not None
+        days = summary.period.days_with_reports
+        seen["zero length"] += any(report.end == report.begin for report in reports)
+        seen["single mechanism"] += summary.totals.fragile > 0
+        for entry in summary.without_reporter:
+            seen["no other organization"] += entry.days_spanned == 0
+            seen["shorter period"] += 0 < entry.days_spanned < summary.period.days_spanned
+            seen["days lost"] += 0 < entry.days_with_reports < days
+            seen["a day gained"] += entry.days_with_reports > days
+            seen["known failures of the others"] += entry.recognized_failing > 0
+            seen["other failures of the others"] += entry.unrecognized_failing > 0
+
+    assert set(+seen) == {
+        "zero length",
+        "single mechanism",
+        "no other organization",
+        "shorter period",
+        "days lost",
+        "a day gained",
+        "known failures of the others",
+        "other failures of the others",
+    }
 
 
 def test_a_run_with_no_reports_has_no_entry() -> None:
@@ -1470,8 +1825,24 @@ def test_the_messages_without_an_organization_are_the_totals_minus_its_own() -> 
 
     entries = {e.name: e for e in summary_of_reports(*reports).without_reporter}
 
+    assert set(entries) == {_A, _B}
     assert entries[_A] == WithoutReporter(_A, 10, 1, 1, 8, 3, 0)
     assert entries[_B] == WithoutReporter(_B, 8, 1, 1, 10, 3, 2)
+
+
+def test_messages_that_pass_by_one_mechanism_are_no_failure_of_any_organization() -> None:
+    """They leave the volume with their organization and touch neither failing figure."""
+    reports = (
+        by(_A, at(1), at(2), "1", _DKIM_ONLY, _SPF_ONLY),
+        by(_B, at(1), at(2), "2", _OK, _UNKNOWN_FAIL, _KNOWN_FAIL),
+    )
+
+    entries = {e.name: e for e in summary_of_reports(*reports).without_reporter}
+
+    assert entries == {
+        _A: WithoutReporter(_A, 18, 1, 1, 10, 3, 2),
+        _B: WithoutReporter(_B, 10, 1, 1, 18, 0, 0),
+    }
 
 
 def test_ten_thousand_organizations_give_ten_thousand_entries() -> None:
