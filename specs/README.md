@@ -29,7 +29,10 @@ MailVigil is built with spec-driven development. Each feature is designed as a s
 3. **Hostile input is tested**, not assumed: every defense (decompressed size cap, `DOCTYPE` and
    `ENTITY` refusal) has at least one test that feeds it the attack and expects a refusal.
 4. **The CLI is tested through `main(argv)`** and `capsys`, and the exit codes are asserted.
-5. **The quality gate is the last task of every stage**, with its real result recorded.
+5. **Every new or changed test is seen failing once.** Break the line it guards, watch the test
+   turn red and undo the break; the pull request says what was broken. A test that something does
+   *not* happen also needs a control that shows the same assertion failing where it does.
+6. **The quality gate is the last task of every stage**, with its real result recorded.
 
 ## Workflow
 
