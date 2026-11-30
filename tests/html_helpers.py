@@ -5,11 +5,13 @@ The runs are built by hand as frozen values and judged by ``judge``, so no repor
 domains, services and addresses are invented (``example.com``, ``example.net``; ``192.0.2.0/24``,
 ``198.51.100.0/24``, ``203.0.113.0/24``; RNF-07). ``Page`` reads a finished document with the
 standard library's parser, the way the spec asks the markup to be judged: by what a parser finds,
-never by comparing whole strings.
+never by comparing whole strings. ``tree`` reads the same markup as nested elements, for the checks
+that ask *where* a text is: in which cell, under which heading, in which list.
 """
 
 from __future__ import annotations
 
+from collections.abc import Iterator
 from datetime import UTC, date, datetime, timedelta
 from html.parser import HTMLParser
 from pathlib import Path
@@ -307,3 +309,175 @@ class Page(HTMLParser):
     def text(self) -> str:
         """All the visible text, one space between the nodes."""
         return " ".join(self.texts)
+
+
+# ---------------------------------------------------------------------------
+# The same markup as a tree
+# ---------------------------------------------------------------------------
+
+# The elements the page writes with no closing tag.
+_VOID = frozenset({"br", "meta"})
+
+
+class Node:
+    """
+    One element of a parsed page, with what is inside it.
+
+    Attributes:
+        tag (str): The tag; empty for the root.
+        attrs (dict[str, str | None]): The attributes.
+        content (list[Node | str]): The child elements and the text between them, in order.
+    """
+
+    def __init__(self, tag: str, attrs: dict[str, str | None]) -> None:
+        """
+        Make an element with nothing inside.
+
+        Args:
+            tag (str): The tag.
+            attrs (dict[str, str | None]): The attributes.
+        """
+        self.tag = tag
+        self.attrs = attrs
+        self.content: list[Node | str] = []
+
+    @property
+    def css(self) -> str:
+        """The ``class`` attribute, as written; empty when there is none."""
+        return self.attrs.get("class") or ""
+
+    @property
+    def text(self) -> str:
+        """Every text inside, joined as it is written."""
+        return "".join(part if isinstance(part, str) else part.text for part in self.content)
+
+    @property
+    def texts(self) -> list[str]:
+        """Every text node inside, in order and as it is written."""
+        found: list[str] = []
+        for part in self.content:
+            found.extend([part] if isinstance(part, str) else part.texts)
+        return found
+
+    @property
+    def kids(self) -> list[Node]:
+        """The child elements."""
+        return [part for part in self.content if isinstance(part, Node)]
+
+    def walk(self) -> Iterator[Node]:
+        """
+        Go through the element and every one inside it, in document order.
+
+        Yields:
+            Node: The next element.
+        """
+        yield self
+        for kid in self.kids:
+            yield from kid.walk()
+
+    def every(self, tag: str = "", css: str = "") -> list[Node]:
+        """
+        Find the elements inside (or this one) by tag, by class or by both.
+
+        Args:
+            tag (str): The tag; empty for any.
+            css (str): A class it carries; empty for any.
+
+        Returns:
+            list[Node]: The elements, in document order.
+        """
+        return [
+            node
+            for node in self.walk()
+            if (not tag or node.tag == tag) and (not css or css in node.css.split())
+        ]
+
+    def one(self, tag: str = "", css: str = "") -> Node:
+        """
+        Find the only element of a tag or class, and fail when there is not exactly one.
+
+        Args:
+            tag (str): The tag; empty for any.
+            css (str): A class it carries; empty for any.
+
+        Returns:
+            Node: The element.
+        """
+        (node,) = self.every(tag, css)
+        return node
+
+    def rows(self) -> list[list[str]]:
+        """The text of every cell of every table row inside, row by row."""
+        return [[cell.text for cell in row.kids] for row in self.every("tr")]
+
+    def section(self, heading: str) -> Node:
+        """
+        Find the section that a second-level heading names.
+
+        Args:
+            heading (str): The text of the heading.
+
+        Returns:
+            Node: The ``section`` whose ``h2`` is that text.
+        """
+        (found,) = [
+            node
+            for node in self.every("section")
+            if any(kid.tag == "h2" and kid.text == heading for kid in node.kids)
+        ]
+        return found
+
+
+def sender_names(document: str) -> list[str]:
+    """
+    Read the senders an English page lists, in order.
+
+    Args:
+        document (str): The whole page.
+
+    Returns:
+        list[str]: The name or the address of each row of the senders table.
+    """
+    body = tree(document).section("Senders").one("tbody")
+    return [row.kids[0].texts[0] for row in body.kids]
+
+
+class _Builder(HTMLParser):
+    """Build the tree of ``Node`` of a piece of markup; a tag left open or closed twice fails."""
+
+    def __init__(self) -> None:
+        super().__init__(convert_charrefs=True)
+        self.open = [Node("", {})]
+
+    def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
+        """Open an element; one with no content is complete at once."""
+        node = Node(tag, dict(attrs))
+        self.open[-1].content.append(node)
+        if tag not in _VOID:
+            self.open.append(node)
+
+    def handle_endtag(self, tag: str) -> None:
+        """Close the innermost element, which must be of this tag."""
+        assert self.open[-1].tag == tag, (self.open[-1].tag, tag)
+        self.open.pop()
+
+    def handle_data(self, data: str) -> None:
+        """Keep a text in the element it is in."""
+        self.open[-1].content.append(data)
+
+
+def tree(markup: str) -> Node:
+    """
+    Read markup as nested elements.
+
+    Args:
+        markup (str): A page or a piece of one.
+
+    Returns:
+        Node: A root with no tag that holds it.
+    """
+    builder = _Builder()
+    builder.feed(markup)
+    builder.close()
+    (root,) = builder.open
+    return root

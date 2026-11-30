@@ -15,7 +15,15 @@ from __future__ import annotations
 from pathlib import Path
 
 import pytest
-from tests.cli_helpers import LONG, RecordXml, ReportXml, write_domains_config, write_window
+from tests.cli_helpers import (
+    LONG,
+    RecordXml,
+    ReportXml,
+    write_domains_config,
+    write_senders,
+    write_window,
+)
+from tests.html_helpers import sender_names, tree
 
 from mailvigil.cli import (
     EXIT_INTERNAL,
@@ -163,7 +171,33 @@ def test_the_exit_code_is_the_worst_answer_and_the_pages_are_still_written(
     )
 
     assert (code, out) == (EXIT_NOT_READY, "")
-    assert len(list(pages.iterdir())) == 2
+    answers = {
+        entry.name: tree(entry.read_text(encoding="ascii")).one("h1").text
+        for entry in pages.iterdir()
+    }
+    assert answers == {
+        "mailvigil-example.com.html": "READY for p=reject",
+        "mailvigil-example.net.html": "NOT READY for p=reject",
+    }
+
+
+def test_top_limits_the_senders_of_every_page(
+    tmp_path: Path,
+    make_report_xml: ReportXml,
+    make_record_xml: RecordXml,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    folder = tmp_path / "r"
+    for domain in (_COM, _NET):
+        write_senders(folder, make_report_xml, make_record_xml, domain=domain)
+    pages = tmp_path / "pages"
+    pages.mkdir()
+    flags = ["--domain", _COM, "--domain", _NET, "--html", "--output", str(pages)]
+
+    run(capsys, "verdict", str(folder), *flags, "--top", "2")
+
+    names = [sender_names(entry.read_text(encoding="ascii")) for entry in pages.iterdir()]
+    assert names == [["192.0.2.1", "192.0.2.2"]] * 2
 
 
 def test_a_domain_named_like_a_device_gets_a_safe_name_and_an_idn_its_xn_name(
@@ -213,8 +247,12 @@ def test_domains_given_by_flag_are_written_the_same_way(
     )
 
     assert (out, err) == ("", "")
-    assert code != EXIT_REFUSED
-    assert len(list(pages.iterdir())) == 2
+    # The flags name no sender, so every message comes from an unrecognized one: both are ready.
+    assert code == EXIT_OK
+    assert sorted(entry.name for entry in pages.iterdir()) == [
+        "mailvigil-example.com.html",
+        "mailvigil-example.net.html",
+    ]
 
 
 def test_a_page_already_there_is_replaced_and_no_temporary_file_stays(
@@ -248,7 +286,10 @@ def test_a_relative_folder_is_the_one_of_the_working_directory(
 
     run(capsys, "verdict", str(folder), "--config", config, "--html", "--output", "pages")
 
-    assert len(list((empty_cwd / "pages").iterdir())) == 2
+    assert sorted(entry.name for entry in (empty_cwd / "pages").iterdir()) == [
+        "mailvigil-example.com.html",
+        "mailvigil-example.net.html",
+    ]
 
 
 # ---------------------------------------------------------------------------
@@ -269,11 +310,15 @@ def test_the_pages_have_no_script_and_no_network(
 
     run(capsys, "verdict", str(folder), "--config", config, "--html", "--output", str(pages))
 
-    for page in pages.iterdir():
+    written = sorted(pages.iterdir())
+    assert len(written) == 2
+    for page in written:
         text = page.read_text(encoding="ascii").lower()
         assert "<script" not in text
         assert "http://" not in text and "https://" not in text
-        assert "url(" not in text and "@import" not in text
+        # The one ``url()`` the page may have is the fragment of the hatched fill of a chart.
+        assert text.replace('fill="url(#hatch)"', "").count("url(") == 0
+        assert "@import" not in text
 
 
 # ---------------------------------------------------------------------------
@@ -330,7 +375,8 @@ def test_an_output_that_is_not_a_folder_is_refused_before_any_report_is_read(
     kind: str,
 ) -> None:
     _forbid_reading(monkeypatch)
-    target = tmp_path / "pages"
+    # The name is cleaned before it is shown: the mark that turns the text around is not.
+    target = tmp_path / "pa\u202eges"
     if kind == "file":
         target.write_text("a file", encoding="ascii")
 
@@ -348,15 +394,35 @@ def test_an_output_that_is_not_a_folder_is_refused_before_any_report_is_read(
     )
 
     assert (code, out) == (EXIT_REFUSED, "")
-    assert err.startswith("mailvigil: --output ") and "is not an existing folder" in err
-    assert not target.exists() or target.read_text(encoding="ascii") == "a file"
+    assert err == f"mailvigil: --output {tmp_path / 'pages'} is not an existing folder\n"
+    assert target.exists() == (kind == "file")
+    assert kind == "missing" or target.read_text(encoding="ascii") == "a file"
 
 
+def test_three_domains_without_output_are_refused_with_their_number(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _forbid_reading(monkeypatch)
+    flags = ["--domain", _COM, "--domain", _NET, "--domain", _CON]
+
+    code, out, err = run(capsys, "verdict", str(tmp_path), *flags, "--html")
+
+    assert (code, out) == (EXIT_REFUSED, "")
+    assert err == ("mailvigil: --html of 3 domains writes one page each: pass --output FOLDER\n")
+
+
+@pytest.mark.parametrize(
+    ("lang", "phrase"),
+    [([], "could not write"), (["--lang", "pt-BR"], "nao foi possivel gravar")],
+    ids=["english", "portuguese"],
+)
 def test_a_page_that_cannot_be_written_is_named_and_the_earlier_ones_are_whole(
     tmp_path: Path,
     make_report_xml: ReportXml,
     make_record_xml: RecordXml,
     capsys: pytest.CaptureFixture[str],
+    lang: list[str],
+    phrase: str,
 ) -> None:
     folder = reports_of(tmp_path / "r", make_report_xml, make_record_xml, {_COM: LONG, _NET: LONG})
     config = str(write_domains_config(tmp_path / "c.toml", [_COM, _NET]))
@@ -366,11 +432,11 @@ def test_a_page_that_cannot_be_written_is_named_and_the_earlier_ones_are_whole(
     (pages / "mailvigil-example.net.html").mkdir()
 
     code, out, err = run(
-        capsys, "verdict", str(folder), "--config", config, "--html", "--output", str(pages)
+        capsys, "verdict", str(folder), "--config", config, "--html", "--output", str(pages), *lang
     )
 
     assert (code, out) == (EXIT_REFUSED, "")
-    assert err.startswith("mailvigil: could not write ") and "mailvigil-example.net.html" in err
+    assert err.startswith(f"mailvigil: {phrase} {pages / 'mailvigil-example.net.html'}: ")
     assert err.count("\n") == 1
     assert (pages / "mailvigil-example.com.html").read_bytes().startswith(b"<!doctype html>")
     assert sorted(entry.name for entry in pages.iterdir()) == [

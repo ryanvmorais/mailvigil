@@ -111,6 +111,37 @@ def write_window(
     return folder
 
 
+def write_senders(
+    folder: Path,
+    make_report_xml: ReportXml,
+    make_record_xml: RecordXml,
+    *,
+    domain: str = "example.com",
+) -> Path:
+    """
+    Write one report of a domain with three senders, for the tests of ``--top``.
+
+    Args:
+        folder (Path): The folder to fill; created when it does not exist.
+        make_report_xml (ReportXml): The report factory of ``conftest.py``.
+        make_record_xml (RecordXml): The record factory of ``conftest.py``.
+        domain (str, optional): The domain the report is about. Default: ``example.com``.
+
+    Returns:
+        Path: The folder.
+    """
+    folder.mkdir(parents=True, exist_ok=True)
+    records = [
+        make_record_xml(
+            ip=f"192.0.2.{last}", count=count, dkim=(), spf=((domain, "pass"),), header_from=domain
+        )
+        for last, count in ((1, 30), (2, 20), (3, 10))
+    ]
+    report = make_report_xml(domain=domain, records=records)
+    (folder / f"example.net!{domain}!1790000000!1790086399.xml").write_bytes(report)
+    return folder
+
+
 def write_domains_config(path: Path, domains: Sequence[str]) -> Path:
     """
     Write a ``[[domains]]`` file in which every domain names the selector of the synthetic reports.

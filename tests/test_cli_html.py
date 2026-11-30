@@ -13,8 +13,15 @@ from __future__ import annotations
 from pathlib import Path
 
 import pytest
-from tests.cli_helpers import LONG, RecordXml, ReportXml, write_config, write_window
-from tests.html_helpers import Page
+from tests.cli_helpers import (
+    LONG,
+    RecordXml,
+    ReportXml,
+    write_config,
+    write_senders,
+    write_window,
+)
+from tests.html_helpers import Page, sender_names, tree
 
 from mailvigil.cli import EXIT_NOT_READY, EXIT_OK, EXIT_REFUSED, EXIT_TOO_EARLY, EXIT_USAGE, main
 
@@ -83,8 +90,29 @@ def test_the_page_is_in_the_language_asked_for(
     main(["verdict", str(folder), "--config", str(config), "--html", "--lang", "pt-BR"])
 
     out = capsys.readouterr().out
-    assert '<html lang="pt-BR">' in out
+    root = tree(out)
+    assert root.one("html").attrs["lang"] == "pt-BR"
+    # The accents are on the page whatever the console carries: it is ASCII with references.
+    assert "relat\u00f3rio" in root.text
     assert out.isascii()
+
+
+def test_top_limits_the_senders_of_the_printed_page(
+    tmp_path: Path,
+    make_report_xml: ReportXml,
+    make_record_xml: RecordXml,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    folder = write_senders(tmp_path / "reports", make_report_xml, make_record_xml)
+    argv = ["verdict", str(folder), "--domain", "example.com", "--html"]
+
+    main(argv)
+    whole = sender_names(capsys.readouterr().out)
+    main([*argv, "--top", "1"])
+    cut = sender_names(capsys.readouterr().out)
+
+    assert whole == ["192.0.2.1", "192.0.2.2", "192.0.2.3"]
+    assert cut == ["192.0.2.1"]
 
 
 def test_the_same_run_twice_prints_the_same_bytes(
@@ -116,7 +144,11 @@ def test_the_page_names_neither_the_folder_nor_the_configuration(
     main(["verdict", str(folder), "--config", str(config), "--html"])
 
     out = capsys.readouterr().out
-    assert str(tmp_path) not in out and "config.toml" not in out and ".xml" not in out
+    # Both were read: the answer comes from the folder and the name from the configuration.
+    assert tree(out).one("h1").text == "READY for p=reject"
+    assert sender_names(out) == ["Example Mail"]
+    for name in (str(tmp_path), tmp_path.as_posix(), tmp_path.name, "config.toml", ".xml"):
+        assert name not in out
 
 
 # ---------------------------------------------------------------------------
@@ -155,7 +187,7 @@ def test_a_refusal_writes_nothing_to_standard_output(
     captured = capsys.readouterr()
     assert result == EXIT_REFUSED
     assert captured.out == ""
-    assert captured.err
+    assert captured.err.splitlines()[0] == "No DMARC report for example.com was kept."
 
 
 def test_a_bad_domain_writes_nothing_to_standard_output(

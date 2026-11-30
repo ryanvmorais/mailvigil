@@ -50,6 +50,25 @@ def test_the_contrast_formula_matches_the_known_extremes() -> None:
     assert contrast("#777777", "#777777") == pytest.approx(1)
 
 
+@pytest.mark.parametrize(
+    ("color", "ratio"),
+    [
+        ("#ff0000", 3.998),
+        ("#00ff00", 1.372),
+        ("#0000ff", 8.592),
+        ("#767676", 4.542),
+        ("#ffff00", 1.074),
+    ],
+)
+def test_the_contrast_formula_matches_known_ratios_on_white(color: str, ratio: float) -> None:
+    """The extremes are right for any weights that add up to one; these are not."""
+    assert contrast(color, "#ffffff") == pytest.approx(ratio, abs=0.001)
+
+
+def test_a_very_dark_channel_is_linear() -> None:
+    assert contrast("#0a0a0a", "#000000") == pytest.approx((10 / 255 / 12.92 + 0.05) / 0.05)
+
+
 # ---------------------------------------------------------------------------
 # The palette
 # ---------------------------------------------------------------------------
@@ -79,6 +98,37 @@ def test_text_pairs_reach_4_5_to_1(scheme: str, foreground: str, background: str
 def test_graphic_pairs_reach_3_to_1(scheme: str, graphic: str, surface: str) -> None:
     palette = _SCHEMES[scheme]
     assert contrast(palette[graphic], palette[surface]) >= 3.0
+
+
+def test_the_pairs_measured_are_exactly_these() -> None:
+    """The pairs live beside the palette, so one that left the list would leave the tests too."""
+    assert (
+        *[
+            (foreground, background)
+            for foreground in ("fg", "muted")
+            for background in ("page", "card", "subtle", "bad-bg", "ok-bg", "warn-bg")
+        ],
+        *[
+            (answer, background)
+            for answer in ("ok", "bad", "warn")
+            for background in ("card", f"{answer}-bg")
+        ],
+        ("accent", "card"),
+    ) == TEXT_PAIRS
+    assert (
+        *[(segment, "card") for segment in ("seg-ok", "seg-dkim", "seg-spf", "seg-bad")],
+        ("fg", "card"),
+        ("fg", "track"),
+        ("fg", "bad-bg"),
+        ("ok", "track"),
+        ("bad", "track"),
+        ("bad", "card"),
+        ("muted", "card"),
+        ("card", "ok"),
+        ("card", "bad"),
+        ("card", "warn"),
+    ) == GRAPHIC_PAIRS
+    assert DECORATIVE == ("line", "bad-line", "grid")
 
 
 def test_every_token_is_measured_or_declared_decorative() -> None:
@@ -115,7 +165,99 @@ def test_the_stylesheet_has_a_print_block_with_the_light_palette() -> None:
     assert _declared(printed) == LIGHT
 
 
-@pytest.mark.parametrize("forbidden", ["url(", "@import", "expression(", "<", "javascript:"])
+def test_the_print_block_closes_the_sheet_so_it_wins_on_paper() -> None:
+    """The dark block has the same weight: the one that comes last is the one that applies."""
+    assert re.findall(r"@media[^{]*", STYLESHEET) == [
+        "@media (prefers-color-scheme:dark)",
+        "@media print",
+    ]
+    _before, _dark, rest = STYLESHEET.split("@media ", 2)
+    _root, *rules = rest.splitlines()
+    assert rules == [
+        ".page{max-width:none;padding:0}",
+        ".card,.verdict,.meter,.fails li{break-inside:avoid}",
+        ".scroll,.nums .scroll{overflow:visible;max-height:none}",
+        "table,.nums table{min-width:0}",
+        "* {print-color-adjust:exact;-webkit-print-color-adjust:exact}}",
+    ]
+    screen = STYLESHEET[: STYLESHEET.index("@media print")].splitlines()
+    assert screen[0].startswith(":root{") and screen[1].startswith("@media (prefers")
+    assert screen[2] == "*{box-sizing:border-box}"
+
+
+def _rule(selector: str) -> str:
+    """The declarations of the one rule of a selector, which must be there exactly once."""
+    (found,) = re.findall(rf"^{re.escape(selector)}\{{([^}}]*)\}}$", STYLESHEET, re.MULTILINE)
+    return str(found)
+
+
+@pytest.mark.parametrize(
+    "selector", [".scroll:focus-visible", "details.nums summary:focus-visible"]
+)
+def test_what_the_keyboard_reaches_shows_its_focus(selector: str) -> None:
+    assert "outline:2px solid var(--accent)" in _rule(selector)
+
+
+def test_a_wide_table_scrolls_inside_its_box() -> None:
+    assert "overflow-x:auto" in _rule(".scroll")
+
+
+def test_the_spf_swatch_is_hatched_not_only_coloured() -> None:
+    assert _rule(".seg-spf").startswith("background:repeating-linear-gradient(45deg,")
+
+
+@pytest.mark.parametrize(
+    ("selector", "token"),
+    [
+        (".seg-ok", "seg-ok"),
+        (".seg-dkim", "seg-dkim"),
+        (".seg-bad", "seg-bad"),
+        (".plot .seg-ok", "seg-ok"),
+        (".plot .seg-dkim", "seg-dkim"),
+        (".plot .seg-bad", "seg-bad"),
+        (".hatch-bg", "seg-spf"),
+        (".fill", "ok"),
+        (".fail .fill", "bad"),
+        (".rstate", "ok"),
+        (".fail .rstate", "bad"),
+        (".bang", "bad"),
+        (".verdict h1", "bad"),
+        (".ready h1", "ok"),
+        (".early h1", "warn"),
+        (".vmark", "bad"),
+        (".ready .vmark", "ok"),
+        (".early .vmark", "warn"),
+        (".chip.bad", "bad"),
+    ],
+)
+def test_a_mark_takes_the_colour_of_what_it_says(selector: str, token: str) -> None:
+    (found,) = re.findall(r"(?:^|;)(?:background|color|fill):var\(--([a-z-]+)\)", _first(selector))
+    assert found == token
+
+
+def _first(selector: str) -> str:
+    """The declarations of a rule up to its first colour, the one that says what the mark is."""
+    declarations = _rule(selector).split(";")
+    coloured = [d for d in declarations if re.match(r"(background|color|fill):var", d)]
+    return coloured[0]
+
+
+@pytest.mark.parametrize(
+    "forbidden",
+    [
+        "url(",
+        "@import",
+        "@font-face",
+        "image-set(",
+        "expression(",
+        "<",
+        "javascript:",
+        "http",
+        "//",
+        # A CSS escape could spell any of the others.
+        "\\",
+    ],
+)
 def test_the_stylesheet_loads_nothing_and_cannot_close_its_element(forbidden: str) -> None:
     assert forbidden not in STYLESHEET.lower()
 

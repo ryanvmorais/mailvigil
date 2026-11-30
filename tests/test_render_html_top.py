@@ -11,7 +11,7 @@ from __future__ import annotations
 import dataclasses
 
 import pytest
-from tests.html_helpers import Page, judged, ready_summary
+from tests.html_helpers import Page, judged, ready_summary, tree
 
 from mailvigil.messages import ENGLISH, PORTUGUESE, Messages
 from mailvigil.render_html import _SENDERS_LIMIT, render_html
@@ -37,7 +37,7 @@ def many_senders(count: int) -> Summary:
         SenderRow(
             Outcome.UNKNOWN,
             source_ip=f"198.51.{number // 250}.{number % 250 + 1}",
-            counts=Counts(ok=2),
+            counts=Counts(ok=1, dkim_only=1),
         )
         for number in range(count)
     )
@@ -80,10 +80,13 @@ def test_a_table_past_the_cap_shows_fifty_rows_and_counts_the_rest() -> None:
 
     page = Page(render_html(summary, verdict))
 
-    assert sender_rows(page) == _SENDERS_LIMIT
-    assert "198.51.0.1" in page.text
-    assert "Not listed here: 7 other senders (14 messages)." in page.text
-    assert "mailvigil summary --json lists every sender." in page.text
+    assert [text for text in page.texts if text.startswith("198.51.")] == [
+        f"198.51.0.{number}" for number in range(1, _SENDERS_LIMIT + 1)
+    ]
+    assert (
+        "Not listed here: 7 other senders (14 messages). "
+        "mailvigil summary --json lists every sender."
+    ) in page.texts
 
 
 def test_one_sender_left_out_is_said_in_the_singular() -> None:
@@ -97,9 +100,24 @@ def test_one_sender_left_out_is_said_in_the_singular() -> None:
 def test_the_total_row_still_counts_every_message() -> None:
     summary, verdict = judged(many_senders(_SENDERS_LIMIT + 7))
 
-    page = Page(render_html(summary, verdict))
+    foot = tree(render_html(summary, verdict)).section("Senders").one("tfoot")
 
-    assert str(summary.totals.total) in page.texts
+    assert summary.totals == Counts(ok=1160, dkim_only=58)
+    assert foot.rows() == [["Total", "1160", "58", "0", "1218"]]
+
+
+def test_the_messages_left_out_are_the_ones_of_the_rows_left_out() -> None:
+    """Each row has its own count, so counting other rows (or rows for messages) shows."""
+    rows = tuple(
+        SenderRow(Outcome.UNKNOWN, source_ip=f"198.51.100.{n}", counts=Counts(ok=n, failing=n))
+        for n in (9, 7, 4, 2)
+    )
+    summary, verdict = judged(dataclasses.replace(ready_summary(), senders=rows))
+
+    card = tree(render_html(summary, verdict, ENGLISH, 2)).section("Senders")
+
+    assert card.kids[-1].text.startswith("Not listed here: 2 other senders (12 messages).")
+    assert (card.kids[-1].tag, card.kids[-1].css) == ("p", "sub")
 
 
 # ---------------------------------------------------------------------------
