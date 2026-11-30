@@ -11,6 +11,7 @@ no attack created one. Domains and addresses are invented (RNF-07).
 
 from __future__ import annotations
 
+import re
 from collections import Counter
 from dataclasses import replace
 from datetime import date, timedelta
@@ -68,7 +69,8 @@ def hostile_run(value: str) -> Summary:
         selectors=(value,),
         dkim=(value,),
         spf=(value,),
-        override_reasons=(value, value),
+        override_reasons=(value,),
+        spf_domains=(value,),
     )
     foreign = FailingSource(
         Outcome.FOREIGN_DOMAIN, value, 2, selectors=(value, value), override_reasons=(value,)
@@ -153,10 +155,19 @@ def test_an_attack_keeps_the_policy_of_the_page(attack: str) -> None:
 
 
 @pytest.mark.parametrize("attack", ATTACKS)
-def test_an_attack_shows_only_as_the_text_of_a_node(attack: str) -> None:
+def test_an_attack_shows_as_text_everywhere_an_innocent_value_does(attack: str) -> None:
     printable = "".join(c for c in attack if c.isprintable() and c not in "\u202e\u2066").strip()
-    page = page_with(attack)
-    assert printable in page.text
+    planted = page_with(_INNOCENT).text.count(_INNOCENT)
+    assert planted == 20
+    assert page_with(attack).text.count(printable) == planted
+
+
+def test_the_reader_would_see_an_attack_that_became_markup() -> None:
+    """The comparison is only a proof if the parser finds what an unescaped attack makes."""
+    base = shape(Page("<p>innocent</p>"))
+    seen = [attack for attack in ATTACKS if shape(Page(f"<p>{attack}</p>")) != base]
+    assert len(seen) == 6
+    assert Page("<p><!-- c --></p>").comments == [" c "]
 
 
 @pytest.mark.parametrize("attack", ATTACKS)
@@ -166,16 +177,17 @@ def test_the_page_made_from_an_attack_is_ascii(attack: str) -> None:
 
 
 def test_control_and_bidirectional_characters_do_not_reach_the_page() -> None:
-    page = page_with("a\x00b\x1bc\u202ed\u2066e")
+    page = page_with("zq\x00zq\x1bzq\u202ezq\u2066zq")
     assert "\x00" not in page.text and "\x1b" not in page.text
     assert "\u202e" not in page.text and "\u2066" not in page.text
+    assert page.text.count("zqzqzqzqzq") == page_with(_INNOCENT).text.count(_INNOCENT)
 
 
 def test_a_very_long_value_is_cut_and_the_page_stays_small() -> None:
     summary = hostile_run("A" * 1_000_000)
     document = render_html(summary, judge(summary))
     assert len(document) < 200_000
-    assert "A" * 400 not in document
+    assert max(len(run) for run in re.findall("A+", document)) == 250
 
 
 def test_the_attacks_are_also_harmless_in_portuguese() -> None:
@@ -234,7 +246,11 @@ def test_one_day_with_a_huge_count_is_a_valid_page() -> None:
 def test_a_situation_with_no_messages_is_still_named() -> None:
     summary = replace(not_ready_summary(), totals=Counts(ok=1200))
     page = extreme(summary)
-    assert ENGLISH.html.situation_failing in page.text
+    assert "Failing" in page.texts
+    (bar,) = page.with_class("stack")
+    assert bar["aria-label"] == (
+        "Pass both: 1200 (100%); DKIM only: 0 (0%); SPF only: 0 (0%); Failing: 0 (0%)"
+    )
 
 
 def test_every_rule_failing_is_a_not_ready_page() -> None:
@@ -274,5 +290,7 @@ def test_many_failing_sources_are_cut_and_counted() -> None:
     sources = tuple(FailingSource(Outcome.UNKNOWN, f"198.51.100.{n}", 1) for n in range(1, 60))
     summary = replace(not_ready_summary(), failing=sources)
     page = extreme(summary)
-    assert "198.51.100.59" not in page.text
-    assert "198.51.100.1" in page.text
+    assert [text for text in page.texts if text.startswith("198.51.100.")] == [
+        f"198.51.100.{n}" for n in range(1, 11)
+    ]
+    assert "... and 49 other sources: 49 failing messages" in page.texts

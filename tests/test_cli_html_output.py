@@ -15,7 +15,15 @@ import sys
 from pathlib import Path
 
 import pytest
-from tests.cli_helpers import LONG, RecordXml, ReportXml, write_config, write_window
+from tests.cli_helpers import (
+    LONG,
+    RecordXml,
+    ReportXml,
+    write_config,
+    write_senders,
+    write_window,
+)
+from tests.html_helpers import sender_names, tree
 
 from mailvigil.cli import EXIT_NOT_READY, EXIT_OK, EXIT_REFUSED, EXIT_TOO_EARLY, EXIT_USAGE, main
 
@@ -100,7 +108,22 @@ def test_the_file_is_ascii_with_unix_line_ends_in_the_other_language_too(
 
     data = target.read_bytes()
     assert data.isascii() and b"\r" not in data
-    assert b'<html lang="pt-BR">' in data
+    root = tree(data.decode("ascii"))
+    assert root.one("html").attrs["lang"] == "pt-BR"
+    # The accents are in the file whatever the console carries.
+    assert "relat\u00f3rio" in root.text
+
+
+def test_top_limits_the_senders_of_the_file(
+    tmp_path: Path, make_report_xml: ReportXml, make_record_xml: RecordXml
+) -> None:
+    folder = write_senders(tmp_path / "reports", make_report_xml, make_record_xml)
+    target = tmp_path / "report.html"
+
+    argv = ["verdict", str(folder), "--domain", "example.com", "--html", "--output", str(target)]
+    main([*argv, "--top", "2"])
+
+    assert sender_names(target.read_text(encoding="ascii")) == ["192.0.2.1", "192.0.2.2"]
 
 
 def test_a_file_already_there_is_replaced_and_no_temporary_file_stays(
@@ -127,6 +150,105 @@ def test_a_relative_name_is_written_in_the_working_folder(
     main(_argv(folder, config, "--output", "report.html"))
 
     assert (empty_cwd / "report.html").read_bytes().startswith(b"<!doctype html>")
+
+
+@pytest.mark.parametrize(
+    ("error", "reason"),
+    [
+        (OSError(13, "Access\x1b[31m denied"), "Access[31m denied"),
+        (OSError("no number"), "OSError"),
+    ],
+    ids=["with a reason", "with none"],
+)
+def test_a_page_that_cannot_replace_the_old_one_leaves_it_whole(
+    tmp_path: Path,
+    make_report_xml: ReportXml,
+    make_record_xml: RecordXml,
+    capsys: pytest.CaptureFixture[str],
+    monkeypatch: pytest.MonkeyPatch,
+    error: OSError,
+    reason: str,
+) -> None:
+    """The page is written beside the file and moved over it: until then, nothing is touched."""
+    folder = write_window(tmp_path / "reports", make_report_xml, make_record_xml, days=LONG)
+    config = write_config(tmp_path / "config.toml")
+    out = tmp_path / "out"
+    out.mkdir()
+    target = out / "re\u202eport.html"
+    target.write_bytes(b"old page")
+    moves: list[tuple[Path, bytes, Path]] = []
+
+    def refused(source: str, destination: Path) -> None:
+        """Record what would be moved where, and refuse."""
+        moves.append((Path(source), Path(source).read_bytes(), Path(destination)))
+        raise error
+
+    monkeypatch.setattr("mailvigil.cli.os.replace", refused)
+
+    result = main(_argv(folder, config, "--output", str(target)))
+
+    captured = capsys.readouterr()
+    assert (result, captured.out) == (EXIT_REFUSED, "")
+    assert captured.err == f"mailvigil: could not write {out / 'report.html'}: {reason}\n"
+    ((temporary, page, destination),) = moves
+    assert (temporary.parent, destination) == (out, target)
+    assert temporary.name.startswith(".mailvigil-") and temporary.suffix == ".tmp"
+    assert page.startswith(b"<!doctype html>") and page.endswith(b"</html>\n")
+    assert [entry.read_bytes() for entry in out.iterdir()] == [b"old page"]
+
+
+def test_the_mode_of_a_new_file_is_what_the_umask_allows_and_the_umask_is_put_back(
+    tmp_path: Path,
+    make_report_xml: ReportXml,
+    make_record_xml: RecordXml,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The calls are read, so the rule is proved on a system without permission bits too."""
+    folder = write_window(tmp_path / "reports", make_report_xml, make_record_xml, days=LONG)
+    config = write_config(tmp_path / "config.toml")
+    masks: list[int] = []
+    modes: list[int] = []
+
+    def umask(mask: int) -> int:
+        """Record the mask set; the one in force is 027."""
+        masks.append(mask)
+        return 0o027
+
+    monkeypatch.setattr("mailvigil.cli.os.umask", umask)
+    monkeypatch.setattr("mailvigil.cli.os.chmod", lambda _path, mode: modes.append(mode))
+
+    main(_argv(folder, config, "--output", str(tmp_path / "report.html")))
+
+    assert masks == [0, 0o027]
+    assert modes == [0o640]
+
+
+def test_the_mode_of_a_file_replaced_is_kept_without_its_special_bits(
+    tmp_path: Path,
+    make_report_xml: ReportXml,
+    make_record_xml: RecordXml,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    folder = write_window(tmp_path / "reports", make_report_xml, make_record_xml, days=LONG)
+    config = write_config(tmp_path / "config.toml")
+    target = tmp_path / "report.html"
+    target.write_bytes(b"old")
+    modes: list[int] = []
+    real_stat = os.stat
+
+    def stat_with_special_bits(path: object, **options: object) -> os.stat_result:
+        """Give the file replaced every special bit; leave the others as they are."""
+        found = real_stat(path, **options)  # type: ignore[call-overload]  # options pass through
+        if path == target:
+            return os.stat_result((0o107754, *found[1:]))
+        return found
+
+    monkeypatch.setattr("mailvigil.cli.os.stat", stat_with_special_bits)
+    monkeypatch.setattr("mailvigil.cli.os.chmod", lambda _path, mode: modes.append(mode))
+
+    main(_argv(folder, config, "--output", str(target)))
+
+    assert modes == [0o754]
 
 
 @pytest.mark.skipif(sys.platform == "win32", reason="Windows has no permission bits to read")
@@ -271,7 +393,7 @@ def test_a_missing_folder_is_refused_with_one_line_and_is_not_created(
     captured = capsys.readouterr()
     assert result == EXIT_REFUSED
     assert captured.out == ""
-    assert captured.err.startswith("mailvigil: ") and phrase in captured.err
+    assert captured.err.startswith(f"mailvigil: {phrase} {target}: ")
     assert captured.err.count("\n") == 1
     assert not target.parent.exists()
 
