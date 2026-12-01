@@ -10,10 +10,12 @@ only file read from the repository.
 
 from __future__ import annotations
 
+import errno
 import importlib
 import io
 import re
 from collections.abc import Callable
+from datetime import timedelta
 from pathlib import Path
 
 import pytest
@@ -188,30 +190,80 @@ def test_an_enormous_count_is_a_refused_report_not_a_traceback(
     assert code == 1
 
 
+def _nested_report(report: ReportXml, depth: int) -> bytes:
+    """
+    Build a report that is good but for an unknown element nested inside it.
+
+    Args:
+        report (ReportXml): The report factory.
+        depth (int): How many levels are nested under the root.
+
+    Returns:
+        bytes: The document.
+    """
+    nested = b"<a>" * depth + b"</a>" * depth
+    document = report().replace(b"</feedback>", nested + b"</feedback>")
+    assert nested in document
+    return document
+
+
 @pytest.mark.parametrize(
     "output",
     [["summary"], ["summary", "--json"], ["verdict"], ["verdict", "--json"], ["verdict", "--html"]],
     ids=" ".join,
 )
 def test_a_document_nested_too_deep_is_a_refused_report_not_a_crash(
-    output: list[str], tmp_path: Path
+    output: list[str],
+    tmp_path: Path,
+    make_report_xml: ReportXml,
+    capsys: pytest.CaptureFixture[str],
 ) -> None:
     """
     A report nested past the limit is skipped like any refusal, and the run ends with code 1.
 
     The only file is the nested one, so the run ends as "no report kept" (1), the code of a
-    refusal, and not as an uncaught error.
+    refusal, and not as an uncaught error. The same report nested less is read, so nothing but the
+    depth refuses it.
     """
     reports = tmp_path / "reports"
     reports.mkdir()
-    (reports / "example.net!example.com!1790000000!1790086399.xml").write_bytes(
-        b"<a>" * 5000 + b"</a>" * 5000
-    )
+    file = reports / "example.net!example.com!1790000000!1790086399.xml"
     config = write_config(tmp_path / "mailvigil.toml")
+    arguments = [*output, str(reports), "--config", str(config)]
+    file.write_bytes(_nested_report(make_report_xml, 31))
+    assert main(arguments) == (0 if output[0] == "summary" else 3)
+    capsys.readouterr()
+    file.write_bytes(_nested_report(make_report_xml, 5000))
 
-    code = main([*output, str(reports), "--config", str(config)])
+    code = main(arguments)
 
-    assert code == 1
+    captured = capsys.readouterr()
+    assert (code, captured.out) == (1, "")
+    assert "skipped files  1 (1 XML too complex)\n" in captured.err
+
+
+@pytest.mark.parametrize("command", ["summary", "verdict"])
+def test_the_run_passes_its_clock_to_the_reading_of_the_reports(
+    command: str,
+    tmp_path: Path,
+    make_report_xml: ReportXml,
+    make_record_xml: RecordXml,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """A report that ends in the future is refused; a year later the same file is read."""
+    folder = write_window(tmp_path / "reports", make_report_xml, make_record_xml, days=1)
+    arguments = [command, str(folder), "--domain", "example.com"]
+    now = cli._now()
+    assert main(arguments) in (0, 3)
+    capsys.readouterr()
+    monkeypatch.setattr(cli, "_now", lambda: now - timedelta(days=365))
+
+    code = main(arguments)
+
+    captured = capsys.readouterr()
+    assert (code, captured.out) == (1, "")
+    assert "skipped files  1 (1 invalid value in the report)\n" in captured.err
 
 
 def test_an_unknown_option_is_a_usage_error_with_code_two(
@@ -235,9 +287,9 @@ def test_a_usage_error_prints_what_was_typed_cleaned_and_cut(
     err = capsys.readouterr().err
     error_line = err.splitlines()[-1]
     assert raised.value.code == 2
-    assert error_line.startswith("mailvigil: error: unrecognized arguments: --no-such[2J")
+    typed = "unrecognized arguments: --no-such[2J" + "y" * 500
+    assert error_line == f"mailvigil: error: {typed[:200]}"
     assert "\x1b" not in err
-    assert len(error_line) < 300
 
 
 def test_the_bare_command_is_a_usage_error_with_code_two() -> None:
@@ -282,12 +334,11 @@ def test_a_bug_ends_with_code_seventy_and_one_line_without_the_message(
     captured = capsys.readouterr()
     assert code == 70
     assert captured.out == ""
-    assert captured.err.startswith(
-        "mailvigil: internal error (ValueError at test_cli_exit_codes.py:"
+    assert re.fullmatch(
+        r"mailvigil: internal error \(ValueError at test_cli_exit_codes\.py:\d+\)\. This is a bug; "
+        r"please report it at https://github\.com/ryanvmorais/mailvigil/issues\n",
+        captured.err,
     )
-    assert "report it at https://github.com/ryanvmorais/mailvigil/issues" in captured.err
-    assert "Traceback" not in captured.err
-    assert _SECRET not in captured.err
 
 
 def test_a_bug_without_a_traceback_still_gets_its_line(
@@ -341,11 +392,59 @@ def test_the_closed_pipe_points_standard_output_at_the_null_device(
     assert (tmp_path / "stdout.txt").read_text(encoding="utf-8") == ""
 
 
-def test_a_stream_without_a_file_descriptor_is_left_alone(
-    monkeypatch: pytest.MonkeyPatch,
+def test_a_run_whose_pipe_closed_silences_standard_output(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
-    """``io.StringIO`` has no ``fileno``: silencing it must not raise."""
-    monkeypatch.setattr(cli.sys, "stdout", io.StringIO())
+    """The command itself does it: what the interpreter flushes at exit goes nowhere."""
+    monkeypatch.setattr(cli, "_run_verdict", _raise(BrokenPipeError()))
+    target = (tmp_path / "stdout.txt").open("w", encoding="utf-8")
+    monkeypatch.setattr(cli.sys, "stdout", target)
+    with target:
+        code = main(["verdict", ".", "--domain", "example.com"])
+        target.write("lost")
+        target.flush()
+
+    assert code == 141
+    assert (tmp_path / "stdout.txt").read_text(encoding="utf-8") == ""
+
+
+class _NoDescriptor(io.StringIO):
+    """
+    A stream that refuses to give its descriptor.
+
+    Attributes:
+        error (Exception): What ``fileno`` raises.
+    """
+
+    def __init__(self, error: Exception) -> None:
+        """
+        Build the stream.
+
+        Args:
+            error (Exception): What ``fileno`` raises.
+        """
+        super().__init__()
+        self.error = error
+
+    def fileno(self) -> int:
+        """Fail as scripted."""
+        raise self.error
+
+
+@pytest.mark.parametrize(
+    "stream",
+    [
+        io.StringIO(),
+        _NoDescriptor(ValueError("I/O operation on closed file")),
+        _NoDescriptor(OSError(errno.EBADF, "bad file descriptor")),
+    ],
+    ids=["no descriptor", "closed file", "bad descriptor"],
+)
+def test_a_stream_without_a_file_descriptor_is_left_alone(
+    stream: io.StringIO, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """``io.StringIO`` has no ``fileno``, and a file may be closed: silencing must not raise."""
+    monkeypatch.setattr(cli.sys, "stdout", stream)
 
     cli._silence_stdout()
 

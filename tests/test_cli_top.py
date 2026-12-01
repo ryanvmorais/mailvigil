@@ -114,7 +114,7 @@ def test_top_needs_a_format_that_has_a_list_to_trim(
 
     assert stop.value.code == EXIT_USAGE
     captured = capsys.readouterr()
-    assert message in captured.err
+    assert captured.err.splitlines()[-1] == f"mailvigil: error: {message}"
     assert captured.out == ""
 
 
@@ -129,16 +129,26 @@ def test_top_is_not_an_option_of_the_html_page_of_summary(
     assert capsys.readouterr().out == ""
 
 
-@pytest.mark.parametrize("value", ["0", "-2", "many", "1.5", ""])
+@pytest.mark.parametrize(
+    ("value", "reason"),
+    [
+        ("0", "0 is less than 1"),
+        ("-2", "-2 is less than 1"),
+        ("many", "invalid number 'many'"),
+        ("1.5", "invalid number '1.5'"),
+        ("", "invalid number ''"),
+    ],
+)
 def test_top_takes_a_whole_number_of_one_or_more(
-    value: str, reports: Path, config: Path, capsys: pytest.CaptureFixture[str]
+    value: str, reason: str, reports: Path, config: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
+    """The reason is the last line: the usage line above it names ``--top`` whatever the reason."""
     with pytest.raises(SystemExit) as stop:
         main(["summary", str(reports), "--config", str(config), "--json", "--top", value])
 
     assert stop.value.code == EXIT_USAGE
     captured = capsys.readouterr()
-    assert "--top" in captured.err
+    assert captured.err.splitlines()[-1] == (f"mailvigil summary: error: argument --top: {reason}")
     assert captured.out == ""
 
 
