@@ -12,6 +12,10 @@ first release and contains `v0.1` to `v0.9`, `v0.10` (several domains) arrived i
 
 ## [Unreleased]
 
+### Changed
+
+- The README title shows the logo in white on a blue square, the colour of the MailVigil site.
+
 ### Fixed
 
 - **`fetch` finds a folder whose name has a `&` right after a character outside ASCII**, such as
