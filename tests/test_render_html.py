@@ -48,10 +48,11 @@ from mailvigil.senders import Outcome
 from mailvigil.summary import Counts, FailingSource, SenderRow, Summary
 from mailvigil.verdict import Answer, Note, NoteKind, Verdict, judge
 
-# The README shows this file, so the page must draw the same path (one symbol for the tool).
+# The logo file: the page and the README icon must draw the same path (one symbol for the tool).
 _SYMBOL_FILE = (
     Path(__file__).resolve().parent.parent / "docs" / "images" / "mailvigil-dmarc-analyzer-logo.svg"
 )
+_README_ICON = _SYMBOL_FILE.with_name("mailvigil-dmarc-analyzer-icon.svg")
 
 _RUNS = {
     Answer.READY: ready_summary,
@@ -258,7 +259,7 @@ def test_every_svg_is_named_or_marked_decorative(answer: Answer) -> None:
 
 @answers
 def test_the_symbol_in_the_header_is_the_one_of_the_svg_file(answer: Answer) -> None:
-    # The file is what the README shows; the page draws the same path, so the tool has one symbol.
+    # The page draws the path of the logo file, so the tool has one symbol.
     _document, page, _summary, _verdict = page_of(answer)
     marks = [attrs for tag, attrs in page.elements if tag == "path" and "fill-rule" in attrs]
     assert len(marks) == 1
@@ -271,6 +272,15 @@ def test_the_symbol_in_the_header_is_the_one_of_the_svg_file(answer: Answer) -> 
     (symbol,) = tree(document).one(css="brand").every("svg")
     assert symbol.attrs["viewbox"] == "0 0 64 64"
     assert symbol.attrs["width"] == symbol.attrs["height"] == "28"
+
+
+def test_the_readme_icon_draws_the_path_of_the_svg_file() -> None:
+    # The README title shows the icon: the same drawing, in white on a square of the brand colour.
+    logo = re.search(r' d="([^"]+)"', _SYMBOL_FILE.read_text(encoding="utf-8"))
+    icon = re.search(r'fill-rule="evenodd" d="([^"]+)"', _README_ICON.read_text(encoding="utf-8"))
+    assert logo is not None
+    assert icon is not None
+    assert icon.group(1) == logo.group(1)
 
 
 @answers
