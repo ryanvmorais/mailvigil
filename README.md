@@ -34,8 +34,8 @@ else). Then `mailvigil verdict --config mailvigil.toml reports/`.
 
 *Two real runs on invented reports (`example.com`, documentation addresses): the first period is
 `NOT READY` and the command exits with `4`; after the sender fixes its DKIM key, a month of newer
-reports gives `READY` and `0`. The commands are typed for the recording and the wait between the
-two runs is cut. The recording is [`docs/demo/verdict.cast`](https://github.com/ryanvmorais/mailvigil/blob/main/docs/demo/verdict.cast), made by
+reports gives `READY` and `0`. The recording is
+[`docs/demo/verdict.cast`](https://github.com/ryanvmorais/mailvigil/blob/main/docs/demo/verdict.cast), made by
 [`docs/demo/build_demo.py`](https://github.com/ryanvmorais/mailvigil/blob/main/docs/demo/build_demo.py); play it with `asciinema play`.*
 
 ## What it does

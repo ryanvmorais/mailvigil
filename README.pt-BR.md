@@ -36,9 +36,8 @@ nada além disso). Depois, `mailvigil verdict --config mailvigil.toml reports/ -
 *Duas execuções reais sobre relatórios inventados (`example.com`, endereços de documentação): o
 primeiro período é `NOT READY` e o comando sai com `4`; depois que o remetente corrige a chave
 DKIM, um mês de relatórios mais novos dá `READY` e `0`. A gravação está em inglês, que é o idioma
-padrão da ferramenta; com `--lang pt-BR` o texto sai como nos exemplos mais abaixo. Os comandos são
-digitados para a gravação e a espera entre as duas execuções foi cortada. A gravação é o arquivo
-[`docs/demo/verdict.cast`](docs/demo/verdict.cast), feito por
+padrão da ferramenta; com `--lang pt-BR` o texto sai como nos exemplos mais abaixo. A gravação é o
+arquivo [`docs/demo/verdict.cast`](docs/demo/verdict.cast), feito por
 [`docs/demo/build_demo.py`](docs/demo/build_demo.py); reproduza com `asciinema play`.*
 
 ## O que ele faz
