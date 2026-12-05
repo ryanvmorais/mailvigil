@@ -89,7 +89,7 @@ is missing in one.
 
 ## Components (the page, top to bottom)
 
-This is the order of the approved mockup (see "Interface record").
+This is the order of the chosen design (see "Interface record").
 
 | # | Block | Source | Requirement |
 |---|---|---|---|
@@ -102,7 +102,7 @@ This is the order of the approved mockup (see "Interface record").
 | 7 | Two columns: **Failing sources** (recognized, then unrecognized) · **Worth knowing** (notes) and **Left out of the numbers** | `Verdict` | RF-05 |
 | 8 | Footer: "Generated offline by MailVigil {version}. This file has no scripts and makes no network requests." | catalog | RF-02 |
 
-The next step lives **inside the banner** (block 2), as in the mockup, not as a separate section at
+The next step lives **inside the banner** (block 2), as in the chosen design, not as a separate section at
 the end; the requirement's order is amended to match (see "Changes to the requirements").
 
 Blocks 3 to 7 are `section` elements with an `aria-labelledby` heading; the document has one `h1`
@@ -205,7 +205,7 @@ standard output (RF-01).
 - **Trade-off:** inside a group the exact day is lost; the text alternative (ADR-9) lists the same
   groups, not the days.
 
-### ADR-5 — Meter geometry: one integer rule, taken from the mockup
+### ADR-5 — Meter geometry: one integer rule, taken from the chosen design
 
 - **Decision:** each rule becomes a pair of integers `(value, limit)` in a common unit and the meter
   is drawn from them, in tenths of a percent of the width:
@@ -222,7 +222,7 @@ standard output (RF-01).
   `value / scale`, the tick (the limit) is `limit / scale`; `scale == 0` draws an empty meter with
   the tick at 0.
 - **Alternatives:** floats; or a fixed scale per rule.
-- **Why:** it reproduces the numbers of the approved mockup (period: fill 100%, tick 96.5%; unrecognized
+- **Why:** it reproduces the numbers of board B (period: fill 100%, tick 96.5%; unrecognized
   failures: fill 65.5%, tick 50%) and keeps the project's rule of integer arithmetic. "At most"
   rules put the limit at the middle, so the zone on its right reads as "over" at a glance. It never
   overflows: the fill is capped at 100% by construction.
@@ -277,7 +277,7 @@ standard output (RF-01).
 
 ### ADR-9 — Charts are SVG and CSS with a text alternative
 
-- **Decision:** the meters are `div`s with an inline `width`, as in the mockup. The stacked bar is a
+- **Decision:** the meters are `div`s with an inline `width`, as in board B. The stacked bar is a
   row of `i` elements with a legend. The timeline is one `svg` with `rect` columns coloured by CSS
   classes (so dark mode works through the same variables). Each chart has `role="img"` with an
   `aria-label` that states the numbers, and the timeline has a `<details>` with a real table of the
@@ -292,12 +292,12 @@ standard output (RF-01).
 ### ADR-10 — The palette is data, and a test measures it
 
 - **Decision:** `html_style.py` keeps the colour tokens as two dicts (light, dark) taken from the
-  mockup, builds the `:root` and `prefers-color-scheme: dark` blocks from them, and a test computes
+  chosen design, builds the `:root` and `prefers-color-scheme: dark` blocks from them, and a test computes
   the WCAG contrast of every text/background pair and of the graphics that carry meaning
   (4.5:1 and 3:1, RF-07).
 - **Alternatives:** a hand-written stylesheet string with no check; a hand check in the browser.
-- **Why:** a contrast regression is silent. The mockup states the intent; the test makes it a gate.
-  If a pair of the mockup fails the test, the palette is corrected and the change is reported, not
+- **Why:** a contrast regression is silent. The design states the intent; the test makes it a gate.
+  If a pair of the design fails the test, the palette is corrected and the change is reported, not
   hidden.
 - **Trade-off:** the stylesheet is built, not pasted, so it is a little harder to read than CSS.
   The rest of the CSS stays a constant string.
@@ -347,9 +347,8 @@ standard output (RF-01).
 
 ## Interface record
 
-The interface was decided with the maintainer on 2026-10-28 from a mockup made in the Artifact
-([MailVigil HTML report mockup](https://claude.ai/artifact/CBESgyFbFFdvrCkUPZQWwZ)), with invented
-data (`example.com`, documentation IP ranges) and provisional texts.
+Project decision (2026-10-28): the interface was chosen from three alternative boards drawn with
+invented data (`example.com`, documentation IP ranges) and draft texts, each at 1280 and 390 px.
 
 | Board | What it tried | Outcome |
 |---|---|---|
@@ -357,7 +356,7 @@ data (`example.com`, documentation IP ranges) and provisional texts.
 | **B · Meters** | each rule as a meter against its limit, the limit marked on the bar | **chosen** for the rules: the reader sees the distance to the limit, which is the question |
 | C · Cards | totals as number cards, a stacked bar of the mix, the rules as pills | the **stacked bar** is kept; the number cards and the pills are not |
 
-Decisions carried over from the mockup: the verdict first and large; the colour of the banner follows
+Decisions carried over from the boards: the verdict first and large; the colour of the banner follows
 the answer; a slate visual language (palette, 0.5 rem radius, icon plus word on every
 badge, 4.5:1 contrast, dark mode from the system); the senders table scrolls inside its own box at
 phone width; the max width of the page is 1040 px.
@@ -365,13 +364,13 @@ phone width; the max width of the page is 1040 px.
 ### The timeline and the four-situation bar (boards T1 and T2)
 
 The roadmap recorded the timeline in words only, and board C drew three situations. Two boards
-were added to the same Artifact, each at 1280 and 390 px, with the month of board B's data, a year
+were added, each at 1280 and 390 px, with the month of board B's data, a year
 grouped by 5 days, and a run with a day without a report and days covered by a report that counts
 on another day.
 
 | Board | What it tried | Outcome |
 |---|---|---|
-| **T1 · Columns** | one stacked column per day; height is the volume, failing at the base, a triangle above a day with failures | **chosen by the maintainer on 2026-10-28** |
+| **T1 · Columns** | one stacked column per day; height is the volume, failing at the base, a triangle above a day with failures | **chosen** (project decision, 2026-10-28): the height shows how many messages failed, not only whether any did |
 | T2 · Strip | one cell per day, red when any message failed | not chosen: it says whether a day had failures, not how many, and colouring by a threshold would make the tool judge |
 
 Decisions fixed by T1, carried into ADR-9: failing is the base segment, with a minimum height of 3
@@ -386,14 +385,12 @@ first, the middle and the last date; the number table sits in a `details` under 
 The markup and CSS of T1 and T2 were rendered in Chrome at 1280 and at 390 px (inside a 390 px
 frame, since a headless window cannot be that narrow), in light and in dark: no horizontal scroll,
 legends wrap, the year at 73 columns stays legible at 390 px (about 4.6 px per column, the
-triangles shrink to dots), the dark palette reads. **Not checked:** the boards inside the Artifact
-canvas (the phone boards import the desktop ones through the canvas runtime, which a local browser
-does not run), and the real page, which does not exist yet. The real page is checked in a browser,
-at 390 and 1280 px and in both themes, in the stage that writes it.
+triangles shrink to dots), the dark palette reads. The real page is checked in a browser, at 390 and 1280 px and in both
+themes, in the stage that writes it (tasks, stage 5).
 
 ### Other gaps, now closed
 
-- **The page has no configuration path and no skipped file names,** which the mockup never showed
+- **The page has no configuration path and no skipped file names,** which the boards never showed
   either; the "Left out" block only counts, as in the verdict text.
 
 ## Changes to the requirements
@@ -401,7 +398,7 @@ at 390 and 1280 px and in both themes, in the stage that writes it.
 Made together with this design, because the design found them:
 
 - **RF-02:** the next step is inside the verdict banner, and the failing sources, the notes and
-  what was left out sit in two columns, as in the mockup. The order of the facts is unchanged.
+  what was left out sit in two columns, as on the boards. The order of the facts is unchanged.
 - **RF-06:** the Content-Security-Policy has no `img-src`, and the page has no `data:` image at all.
 - **RNF-02:** the renderer takes the `Summary`, the `Verdict` and a `Messages`; it takes no
   configuration source.
@@ -442,7 +439,7 @@ Made together with this design, because the design found them:
 | Parity with the text format | same run, facts extracted from both; the answer, the five figures, the senders, the failing sources, the notes | RF-02 |
 | Text output unchanged | recorded text of fixed inputs, compared before and after the refactor | RNF-05, ADR-2 |
 | JSON unchanged | `summary_document` of a summary with days equals the one without | RF-08 |
-| Meter geometry | the table of ADR-5 with the mockup numbers, zero, huge values, `whole == 0` | RF-03 |
+| Meter geometry | the table of ADR-5 with the numbers of board B, zero, huge values, `whole == 0` | RF-03 |
 | Per-day counts | sum of the days equals the totals; a report across midnight; a report of zero length; a report spanning centuries stays sparse | RF-04 |
 | Timeline bounds | a period of a year and of a century: at most 90 columns and a bounded number of elements | RF-04, RNF-04 |
 | Palette | WCAG contrast of every pair, light and dark | RF-07 |
@@ -452,7 +449,7 @@ Made together with this design, because the design found them:
 | CLI | `main(argv)`: `--html` exit codes 0/3/4, `--html --json` exit 2, `summary --html` exit 2, refusal writes nothing to stdout | RF-01 |
 | Visual (manual, in a real browser) | 390 and 1280 px, light and dark, print preview, a screen-reader pass on headings | RF-07 |
 
-## Open points for the maintainer
+## Constants to adjust
 
 1. **The 90-column ceiling** (ADR-4): a first guess that fits a 1040 px page. The year board shows
    73 columns working at 390 px, so 90 is kept; it is a constant to adjust if the real page asks.

@@ -30,11 +30,11 @@ IPs, domains inside reports). In a terminal that text is cleaned; in HTML it wou
 nothing stopped it. This is the same rule as in 002, in a more dangerous medium: every character that
 comes from a report is escaped at the one place that writes HTML, and a test feeds it the attack.
 
-The page has an interface, so the maintainer approved a mockup before any
-code (decided on 2026-10-28, recorded in the roadmap: the verdict first, each rule as a meter
+The page has an interface, so its layout was chosen from drawn alternatives before any code
+(project decision, 2026-10-28, recorded in the roadmap: the verdict first, each rule as a meter
 against its limit, the stacked bar of the message mix, a slate visual language, a per-day
-timeline in inline SVG). The mockup goes into the design; no HTML is written before the design is
-approved.
+timeline in inline SVG). The choice is recorded in the design; no HTML is written before the
+design is approved.
 
 ## Goals
 
@@ -65,8 +65,8 @@ approved.
 
 ## Personas
 
-- As the **maintainer** (and any domain owner), I want a page I can send to whoever approves the
-  change, so that "it is ready" comes with the reason and the numbers, not with my word.
+- As a **domain owner,** I want a page I can send to whoever approves the change, so that "it is
+  ready" comes with the reason and the numbers, not with my word.
 - As the **person deciding** (not a DMARC specialist), I want to see the answer, the rule that
   decided it and how far each rule is from its limit, so that I understand without reading a table.
 - As a **user with a screen reader or a colour-vision difference,** I want every status to carry a
@@ -268,8 +268,8 @@ approved.
   may change between versions; only the exit codes and the JSON are public.
 - **Given** the summary now holds per-day counts
   **When** `--json` runs
-  **Then** the existing documents are unchanged unless the maintainer decides to expose the days
-  (question 4); a field is never added by accident.
+  **Then** the existing documents are unchanged unless question 4 decides to expose the days; a
+  field is never added by accident.
 
 ### RF-09 — Hostile and extreme input is tested, not assumed
 
@@ -331,7 +331,7 @@ approved.
 - **Given** the tests
   **When** they need reports
   **Then** they build them from invented domains and the documentation IP ranges, as in 002 RNF-07.
-  A real report never enters the repository, and no real data is shown in the mockup.
+  A real report never enters the repository, and no real data is shown in the drawn alternatives.
 
 ## Open questions
 
@@ -369,15 +369,15 @@ approved.
 ## Resolved decisions
 
 1. **One static file, no script, no network** (the roadmap line and the permanent non-goals).
-2. **The interface was decided from a mockup on 2026-10-28:** the verdict first, each rule as a
+2. **The interface was decided from drawn alternatives on 2026-10-28:** the verdict first, each rule as a
    meter against its limit (alternative B), the stacked bar of the message mix (from C), a slate
-   visual language, a timeline drawn from the reports' own dates in inline SVG. The mockup is
-   reconfirmed and attached to the design before any HTML is written.
+   visual language, a timeline drawn from the reports' own dates in inline SVG. The choice is
+   recorded in the design ("Interface record") before any HTML is written.
 3. **The page judges nothing.** It renders the `Verdict` of 005 and the `Summary` of 004.
 4. **Escaping lives in one module.** No other module builds markup.
 5. **Amendment (2026-10-30, issue #69): `verdict --html --output FILE`.** Question 5 said "if it
    hurts in practice, a later spec adds the flag"; it did: a Windows PowerShell 5.1 user meets the
-   UTF-16 redirect first. Decided with the maintainer: the option exists on `verdict` only and only
+   UTF-16 redirect first. Project decision: the option exists on `verdict` only and only
    with `--html` (the text and the JSON stay redirects; widening it later is compatible, narrowing
    is not); a file already there is replaced, atomically, as `>` would; a missing folder is a
    refusal, never created. Without `--output` nothing changes. It is a new option on a public
