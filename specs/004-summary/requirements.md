@@ -43,7 +43,7 @@ built on (period, days covered, totals per situation, the share of recognized tr
 once and exposed as data.
 
 The repository is public and nothing is published yet. The output format below is a first version,
-validated by hand against the maintainer's own reports (which never enter the repository); the
+validated by hand on reports kept outside the repository before the spec closed; the
 text language, `--json` and the exit-code contract arrive with `006`.
 
 ## Goals
@@ -426,7 +426,7 @@ Left out of these numbers
   **When** they need a report, an address or a domain
   **Then** they use `example.com`, `example.org`, `example.net` and the documentation ranges
   `192.0.2.0/24`, `198.51.100.0/24`, `203.0.113.0/24` and `2001:db8::/32`. No real report, IP or
-  domain of the maintainer enters the repository, the specs or the README.
+  domain enters the repository, the specs or the README.
 
 ### RNF-08 — Safe to print
 

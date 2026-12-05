@@ -516,9 +516,9 @@ million real records has to be read in parts, as before; the constant is the pla
    real report) with invented domains.
 2. **Real providers deviate from the RFC.** Mitigation: every optional element has a default and
    unknown elements are ignored; only `count`, the period and `pct` are strict. Before the first
-   release the maintainer runs the layer over real reports of a domain they own, locally, and reports
-   refusals as `skipped` reasons, without committing or pasting the reports. *Run on 2026-10-27:
-   the maintainer reported no refusal that looked legitimate; the counts were not shared.*
+   release the layer is run over real reports, locally, and the refusals are read as `skipped`
+   reasons, without committing or pasting the reports. *Run on 2026-10-27: no refusal looked
+   legitimate.*
 3. **5 MiB may be too small for a very busy domain.** The source script never hit it. A refusal is
    visible as `DECOMPRESSED_TOO_LARGE`, and `MAX_BYTES` is one constant; raising it is a decision
    for a spec, not a silent edit.

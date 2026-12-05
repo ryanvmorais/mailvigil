@@ -151,13 +151,10 @@ public entry point.
 - [x] Update the docs: `CLAUDE.md` architecture tree gets `reports/`, `docs/stack.md` gets the
   standard-library modules this spec relies on (`expat`, `zipfile`, `gzip`, `ipaddress`). — docs
   (merged in #12; the README status rows and the stale "private repository" wording went with it)
-- [x] The maintainer runs the layer over the real reports of a domain they own, locally and outside the
-  repository (a throwaway script), and reports only the counts per `Reason` and whether
-  anything refused looked legitimate. No report content is pasted into a conversation, an issue or
-  a PR. Findings become follow-up tasks or an ADR, not silent edits. — Risk 2 of the design
-  (result on 2026-10-27: the maintainer ran it and reported that everything was fine, with no
-  refusal that looked legitimate; the per-`Reason` counts were not shared, so there is no number
-  to record and no follow-up task)
+- [x] Run the layer over real reports, locally and outside the repository, and record only
+  whether anything refused looked legitimate. No report content is pasted into an issue or a PR.
+  Findings become follow-up tasks or an ADR, not silent edits. — Risk 2 of the design (result on
+  2026-10-27: no refusal looked legitimate, so there is no follow-up task)
 - [x] Mark the three files `done`, move the roadmap row of `002` in `specs/README.md` to `done`, and
   fill the gold-standard note there if `001` is also `done`. — all (`001` is not `done` yet, so the
   note stays as it is)

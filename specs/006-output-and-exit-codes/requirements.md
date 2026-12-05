@@ -289,7 +289,7 @@ Two things keep the contract honest:
 - **Given** the tests, the docs and the schema example
   **When** they need a report, an address or a domain
   **Then** they use the documentation ranges and domains of 004 RNF-07. No real report, IP or
-  domain of the maintainer enters the repository.
+  domain enters the repository.
 
 ### RNF-07 — Fits the Python floor
 

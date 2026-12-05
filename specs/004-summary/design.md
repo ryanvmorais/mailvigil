@@ -425,8 +425,8 @@ step. (RF-03)
 
 ## Risks
 
-1. **The layout is a first version.** The sketch is validated by hand on the maintainer's own
-   reports before the spec closes (they never enter the repository). If a real run shows a
+1. **The layout is a first version.** The sketch is validated by hand on reports kept outside
+   the repository before the spec closes (they never enter it). If a real run shows a
    table that does not read well, the change is in `render.py` alone, which is the point of
    ADR-1 and RNF-03.
 2. **`unaligned` can be wrong for an exotic record.** A `pass` block under a different domain is
