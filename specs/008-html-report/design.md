@@ -102,8 +102,8 @@ This is the order of the chosen design (see "Interface record").
 | 7 | Two columns: **Failing sources** (recognized, then unrecognized) · **Worth knowing** (notes) and **Left out of the numbers** | `Verdict` | RF-05 |
 | 8 | Footer: "Generated offline by MailVigil {version}. This file has no scripts and makes no network requests." | catalog | RF-02 |
 
-The next step lives **inside the banner** (block 2), as in the chosen design, not as a separate section at
-the end; the requirement's order is amended to match (see "Changes to the requirements").
+The next step lives **inside the banner** (block 2), as in the chosen design, not as a separate
+section at the end; the requirement's order is amended to match (see "Changes to the requirements").
 
 Blocks 3 to 7 are `section` elements with an `aria-labelledby` heading; the document has one `h1`
 (the answer), `h2` for sections and `h3` for the two rule groups.
@@ -292,8 +292,8 @@ standard output (RF-01).
 ### ADR-10 — The palette is data, and a test measures it
 
 - **Decision:** `html_style.py` keeps the colour tokens as two dicts (light, dark) taken from the
-  chosen design, builds the `:root` and `prefers-color-scheme: dark` blocks from them, and a test computes
-  the WCAG contrast of every text/background pair and of the graphics that carry meaning
+  chosen design, builds the `:root` and `prefers-color-scheme: dark` blocks from them, and a test
+  computes the WCAG contrast of every text/background pair and of the graphics that carry meaning
   (4.5:1 and 3:1, RF-07).
 - **Alternatives:** a hand-written stylesheet string with no check; a hand check in the browser.
 - **Why:** a contrast regression is silent. The design states the intent; the test makes it a gate.
@@ -356,8 +356,8 @@ invented data (`example.com`, documentation IP ranges) and draft texts, each at 
 | **B · Meters** | each rule as a meter against its limit, the limit marked on the bar | **chosen** for the rules: the reader sees the distance to the limit, which is the question |
 | C · Cards | totals as number cards, a stacked bar of the mix, the rules as pills | the **stacked bar** is kept; the number cards and the pills are not |
 
-Decisions carried over from the boards: the verdict first and large; the colour of the banner follows
-the answer; a slate visual language (palette, 0.5 rem radius, icon plus word on every
+Decisions carried over from the boards: the verdict first and large; the colour of the banner
+follows the answer; a slate visual language (palette, 0.5 rem radius, icon plus word on every
 badge, 4.5:1 contrast, dark mode from the system); the senders table scrolls inside its own box at
 phone width; the max width of the page is 1040 px.
 
@@ -385,8 +385,8 @@ first, the middle and the last date; the number table sits in a `details` under 
 The markup and CSS of T1 and T2 were rendered in Chrome at 1280 and at 390 px (inside a 390 px
 frame, since a headless window cannot be that narrow), in light and in dark: no horizontal scroll,
 legends wrap, the year at 73 columns stays legible at 390 px (about 4.6 px per column, the
-triangles shrink to dots), the dark palette reads. The real page is checked in a browser, at 390 and 1280 px and in both
-themes, in the stage that writes it (tasks, stage 5).
+triangles shrink to dots), the dark palette reads. The real page is checked in a browser, at 390
+and 1280 px and in both themes, in the stage that writes it (tasks, stage 5).
 
 ### Other gaps, now closed
 

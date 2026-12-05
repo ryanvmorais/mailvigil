@@ -30,9 +30,10 @@ So this spec adds the two things the later specs need to talk about senders:
 
 The starting point is the pair of constants of the prototype that spec 002 carried over (the domain
 and a selector to name dictionary), which become configuration. Reading it closely shows a gap this
-spec closes: the prototype trusted the selector alone. A selector is a label chosen by whoever signs, so a stranger can sign with the selector
-`resend` under their own domain and be shown as "Resend". Identification must therefore also look
-at *whose domain* signed, and whether the signature passed.
+spec closes: the prototype trusted the selector alone. A selector is a label chosen by whoever
+signs, so a stranger can sign with the selector `resend` under their own domain and be shown as
+"Resend". Identification must therefore also look at *whose domain* signed, and whether the
+signature passed.
 
 The repository is public and nothing is published yet. This spec adds a library layer, not a
 command (as 002 did): the command, and with it where the file is looked for, arrives with `004`.

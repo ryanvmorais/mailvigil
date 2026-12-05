@@ -526,8 +526,8 @@ an argument, a variable or a stored value; the certificate is always checked.
 
 ## Impact
 
-- **New:** the `fetch/` package, `render_fetch.py`, the `fetch` subcommand, thirteen reason sentences
-  and the outcome texts in two languages. `[project].dependencies` stays empty.
+- **New:** the `fetch/` package, `render_fetch.py`, the `fetch` subcommand, thirteen reason
+  sentences and the outcome texts in two languages. `[project].dependencies` stays empty.
 - **Changed:** `cli.py` (subcommand, split parent parser, lazy import), `messages/`, `.gitignore`.
   The `--json` documents of `summary` and `verdict` and the exit codes do not change (`fetch --json`
   and its page in `docs/json-schema.md` came later, ADR-11).

@@ -369,9 +369,9 @@ design is approved.
 ## Resolved decisions
 
 1. **One static file, no script, no network** (the roadmap line and the permanent non-goals).
-2. **The interface was decided from drawn alternatives on 2026-10-28:** the verdict first, each rule as a
-   meter against its limit (alternative B), the stacked bar of the message mix (from C), a slate
-   visual language, a timeline drawn from the reports' own dates in inline SVG. The choice is
+2. **The interface was decided from drawn alternatives on 2026-10-28:** the verdict first, each rule
+   as a meter against its limit (alternative B), the stacked bar of the message mix (from C), a
+   slate visual language, a timeline drawn from the reports' own dates in inline SVG. The choice is
    recorded in the design ("Interface record") before any HTML is written.
 3. **The page judges nothing.** It renders the `Verdict` of 005 and the `Summary` of 004.
 4. **Escaping lives in one module.** No other module builds markup.
