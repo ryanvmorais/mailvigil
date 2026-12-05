@@ -76,8 +76,8 @@ português do Brasil com `--lang pt-BR` ([Idioma](#idioma)) e códigos de saída
 - **Um contrato.** Os comandos, os códigos de saída, os documentos do `--json` e o arquivo de
   configuração só mudam numa versão major ([docs/stability.md](docs/stability.md), em inglês).
 
-Fora do plano, de propósito: indexar no Elasticsearch, um painel web servido pela ferramenta e o
-envio de e-mail, cada um com o seu motivo em [Não-objetivos permanentes][non-goals] (em inglês).
+Ele não indexa relatórios no Elasticsearch, não serve um painel web e não envia e-mail; cada um
+com o que usar no lugar em [Fora do escopo][out-of-scope] (em inglês).
 
 ## Começando
 
@@ -539,7 +539,7 @@ O MailVigil é pequeno de propósito. Para cada limite abaixo, o que usar no lug
   mensagens de relatório do seu cliente de e-mail numa pasta como arquivos `.eml` e aponte o
   `summary` para ela. Vale o mesmo para um provedor sem IMAP.
 - **Não é um pipeline de monitoramento.** Não há painéis, histórico nem alertas, e um painel web
-  não está nos planos (veja [Não-objetivos permanentes][non-goals]). *No lugar:*
+  está fora do escopo (veja [Fora do escopo][out-of-scope]). *No lugar:*
   [parsedmarc](https://github.com/domainaware/parsedmarc) com Elasticsearch ou Kibana.
 
 ## Desenvolvimento
@@ -577,4 +577,4 @@ nunca uma issue pública.
 
 [Apache License 2.0](LICENSE).
 
-[non-goals]: specs/README.md#permanent-non-goals
+[out-of-scope]: specs/README.md#out-of-scope

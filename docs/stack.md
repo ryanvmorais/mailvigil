@@ -513,8 +513,8 @@ hands anything back.
 - **defusedxml, lxml** — hardened or faster XML parsers; refusing `DOCTYPE`/`ENTITY` inside `expat` makes the standard parser safe enough for this input.
 - **Jinja2, a charting library (matplotlib, Plotly), a JavaScript chart** — each is a dependency, and a script on the page would break "no script, no network"; the charts are inline SVG built from the numbers.
 - **gettext / Babel** — the CLI text exists in two languages (English and Portuguese), a small dictionary is simpler than a translation toolchain.
-- **Elasticsearch, Splunk, Kibana, a web dashboard served by the tool** — permanent non-goals: that is parsedmarc's territory, and a server breaks "offline, nothing to run" (reasons in `specs/README.md`). `--json` feeds them from outside.
-- **Sending e-mail** — a permanent non-goal: SMTP credentials and deliverability for no unmet need, since exit codes and `--json` compose with `cron`.
+- **Elasticsearch, Splunk, Kibana, a web dashboard served by the tool** — out of scope: that is parsedmarc's territory, and a server breaks "offline, nothing to run" (reasons in `specs/README.md`). `--json` feeds them from outside.
+- **Sending e-mail** — out of scope: SMTP credentials and deliverability for no unmet need, since exit codes and `--json` compose with `cron`.
 - **OAuth 2 / XOAUTH2 for IMAP, `--insecure`, STARTTLS** — `fetch` logs in with a password over implicit TLS; OAuth needs a registered application and a token endpoint, and an option that skips the certificate check would make the tool unsafe to run from `cron` (spec 009).
 - **Docker / GHCR** — a pure-Python wheel installs with `pipx` or `uv tool`; an image adds a release surface for no gain.
 - **Pydantic** — would validate the report records, but it is a dependency and the shape is small enough to check by hand.

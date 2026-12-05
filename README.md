@@ -74,8 +74,8 @@ Brazilian Portuguese with `--lang pt-BR` ([Language](#language)) and stable exit
 - **A contract.** The commands, the exit codes, the `--json` documents and the configuration file
   change only in a major version ([docs/stability.md](https://github.com/ryanvmorais/mailvigil/blob/main/docs/stability.md)).
 
-Not planned, on purpose: indexing in Elasticsearch, a web dashboard served by the tool and sending
-e-mail, each with its reason in [Permanent non-goals][non-goals].
+It does not index reports in Elasticsearch, serve a web dashboard or send e-mail; each with what
+to use instead in [Out of scope][out-of-scope].
 
 ## Quick start
 
@@ -548,7 +548,7 @@ MailVigil is deliberately small. For each limit below, what to reach for instead
   report messages from your mail client into a folder as `.eml` files and point `summary` at it.
   The same goes for a provider with no IMAP.
 - **It is not a monitoring pipeline.** There are no dashboards, no history and no alerts, and a
-  web dashboard is not planned (see [Permanent non-goals][non-goals]).
+  web dashboard is out of scope (see [Out of scope][out-of-scope]).
   *Instead:*
   [parsedmarc](https://github.com/domainaware/parsedmarc) with Elasticsearch or Kibana.
 
@@ -585,4 +585,4 @@ issue.
 
 [Apache License 2.0](https://github.com/ryanvmorais/mailvigil/blob/main/LICENSE).
 
-[non-goals]: https://github.com/ryanvmorais/mailvigil/blob/main/specs/README.md#permanent-non-goals
+[out-of-scope]: https://github.com/ryanvmorais/mailvigil/blob/main/specs/README.md#out-of-scope

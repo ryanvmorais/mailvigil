@@ -64,7 +64,7 @@ every defense has a test that feeds it the attack.
 - **Several accounts or folders in one call:** one account and one folder per run; a script calls it
   again for the next.
 - **Storing the password:** no keyring, no config-file field, no cache. See RF-02.
-- **Sending mail,** as already decided in [specs/README.md](../README.md#permanent-non-goals).
+- **Sending mail,** out of scope for the product ([specs/README.md](../README.md#out-of-scope)).
 
 ## Personas
 
