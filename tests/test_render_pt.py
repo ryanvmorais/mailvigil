@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import dataclasses
 import re
+from pathlib import Path
 from typing import Any
 
 import pytest
@@ -30,10 +31,10 @@ from tests.test_render import known as summary_known
 from tests.test_render import other as summary_other
 from tests.test_render_verdict import known, make_verdict, other, verdicts_of
 
-from mailvigil.messages import ENGLISH, PORTUGUESE_ASCII
+from mailvigil.messages import ENGLISH, PORTUGUESE, PORTUGUESE_ASCII
 from mailvigil.render import no_reports_message, render_summary
 from mailvigil.render_verdict import render_tally, render_verdict
-from mailvigil.reports import IngestionResult, PolicyPublished, Reason
+from mailvigil.reports import IngestionResult, PolicyPublished, Reason, SkippedFile
 from mailvigil.senders import Outcome
 from mailvigil.summary import FailingSource, Summary
 from mailvigil.verdict import MIN_MESSAGES, Answer, LeftOut, Note, NoteKind, RuleId, Verdict
@@ -305,6 +306,16 @@ def test_no_reports_message_names_the_domain_and_what_was_left_out() -> None:
         ["duplicados", "2"],
         ["outros dominios", "3"],
     ]
+
+
+def test_a_path_that_does_not_exist_is_said_with_its_accent_and_folded() -> None:
+    """The phrase of a missing path keeps its accent, and the ASCII catalog folds it."""
+    gone = SkippedFile(Path("gone.zip"), Reason.UNREADABLE, "FileNotFoundError")
+    result = IngestionResult(skipped=(gone,))
+    accented = no_reports_message(result, ["example.com"], PORTUGUESE).split("\n")
+    folded = no_reports_message(result, ["example.com"], PORTUGUESE_ASCII).split("\n")
+    assert accented[1:3] == ["  arquivos ignorados  1 (1 não existe)", "    gone.zip: não existe"]
+    assert folded[2] == "    gone.zip: nao existe"
 
 
 def test_no_reports_message_for_nothing_found_says_where_to_look() -> None:

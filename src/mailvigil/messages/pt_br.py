@@ -129,6 +129,7 @@ _SUMMARY = SummaryMessages(
             Reason.XML_TOO_COMPLEX: "XML complexo demais",
         }
     ),
+    not_found="não existe",
     skipped_more="... e mais {n}",
 )
 
