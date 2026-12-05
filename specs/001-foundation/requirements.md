@@ -55,7 +55,7 @@ and a US$ 0 budget (CI stops when the minutes run out). That shapes several requ
 
 ## Personas
 
-- As the **maintainer**, I want a local gate and a CI that agree, so that a green check means the
+- As a **contributor,** I want a local gate and a CI that agree, so that a green check means the
   same as a clean checkout and a broken change never reaches `main`.
 - As a **contributor**, I want one documented command sequence and a hook that runs it, so that I
   can tell whether my change is ready without reading the CI configuration.

@@ -28,12 +28,10 @@ Two things make that layer worth its own spec instead of a helper function:
   twice (`report (1).zip`), reports for other domains land in the same folder, and one corrupt file
   must not hide the other two hundred good ones.
 
-The starting point is a working script of the maintainer's, outside this repository,
-that already reads `.zip`, `.gz` and `.xml`, caps
-the decompressed size at 5 MiB, refuses `DOCTYPE` and `ENTITY`, and deduplicates by provider and
-report id. This spec carries that behavior over, states it as a contract, and closes the gaps found
-while reading it (listed in the requirements below). The script stays where it is until
-MailVigil is released.
+The starting point is an earlier, unpublished prototype that already read `.zip`, `.gz` and `.xml`,
+capped the decompressed size at 5 MiB, refused `DOCTYPE` and `ENTITY`, and deduplicated by provider
+and report id. This spec carries that behavior over, states it as a contract, and closes the gaps
+found while reading it (listed in the requirements below).
 
 Today `src/mailvigil` holds only the `--version` skeleton from [001](../001-foundation/). This spec
 adds the reading layer; it does not add a command (Resolved decision 5).
@@ -67,7 +65,7 @@ adds the reading layer; it does not add a command (Resolved decision 5).
 
 ## Personas
 
-- As the **maintainer** (and any domain owner), I want to point the tool at the folder where my
+- As a **domain owner,** I want to point the tool at the folder where my
   mail client saved the report attachments, so that I do not have to unzip, sort or deduplicate
   anything by hand.
 - As a **user who got a strange attachment** (or a hostile one), I want the tool to refuse it with
@@ -100,8 +98,8 @@ adds the reading layer; it does not add a command (Resolved decision 5).
   **Then** it is refused with a reason that names the cause, and the program does not crash.
 - **Given** a `.zip` with more than one `.xml` member
   **When** it is read
-  **Then** it is refused with a reason saying it holds more than one document (the source script
-  silently reads only the first).
+  **Then** it is refused with a reason saying it holds more than one document (the prototype
+  silently read only the first).
 
 ### RF-02 — Decompressed size cap
 
@@ -131,7 +129,7 @@ adds the reading layer; it does not add a command (Resolved decision 5).
 - **Given** such a document encoded in UTF-16 or UTF-8 with a byte order mark
   **When** it is parsed
   **Then** it is refused just the same: the check cannot depend on the document being plain ASCII
-  bytes (the source script searches for the ASCII byte string only, and a parser that
+  bytes (the prototype searched for the ASCII byte string only, and a parser that
   autodetects UTF-16 still reads such a document and expands its entities, checked on
   2026-10-27).
 - **Given** a legitimate report with an XML declaration (`<?xml version="1.0"?>`) and comments
@@ -353,7 +351,7 @@ and are Resolved decisions 5 to 10.
 
 ## Resolved decisions
 
-1. **The source script is the starting point, not a dependency.** Its behavior (5 MiB cap,
+1. **The prototype is the starting point, not a dependency.** Its behavior (5 MiB cap,
    `DOCTYPE`/`ENTITY` refusal, dedup by organization and report id, file name pattern for folders)
    is carried over and rewritten under MailVigil's English naming and typing.
 2. **Hostile-input defenses ship with this spec,** not later: `DOCTYPE`/`ENTITY` refusal and the
@@ -361,8 +359,8 @@ and are Resolved decisions 5 to 10.
 3. **Refusal is per file, never global:** a file is refused, the run continues.
 4. **The domain is an argument here,** not a setting; where it comes from is spec `003`.
 5. **Library only, no command.** The first command arrives with spec `004`. Trying the layer on
-   real reports before then is done by a throwaway script outside the repository.
-6. **The wider record model** (RF-04), not the source script's seven fields: override reasons are
+   real reports before then is done outside the repository.
+6. **The wider record model** (RF-04), not the prototype's seven fields: override reasons are
    what separates harmless forwarding failures from a stranger sending as the domain (spec `005`),
    and adding a field after the model is in use ripples through every caller.
 7. **A zip with more than one `.xml` member is refused.** A report zip has one; more is suspicious.
