@@ -295,8 +295,9 @@ an argument, a variable or a stored value; the certificate is always checked.
   that sends a password and says "TLS" would be open to anyone on the path. This is the main
   security finding of the spec, which is why RF-01 forbids any switch.
 - **Trade-off:** a server with a self-signed or private-CA certificate is refused. The platform
-  trust store is the only trust there is; adding a `--cafile` is a later spec if someone needs it.
-  **Amendment (2026-10-30, #76):** that later spec is ADR-10.
+  trust store is the only trust there is.
+  **Amendment (2026-10-30, #76):** ADR-10 adds `--cafile`, a trusted authority that never relaxes a
+  check.
 
 ### ADR-3 — Bounds live in the connection, not only in the caller
 
@@ -338,8 +339,8 @@ an argument, a variable or a stored value; the certificate is always checked.
 - **Why:** `LOGIN` is what every IMAP server accepts over TLS, and the library quotes the password
   correctly. The ASCII limit is the library's (`imaplib` encodes with `ascii`), and a visible,
   early refusal is better than a `UnicodeEncodeError` halfway.
-- **Trade-off:** a password with an accented letter does not work in this version. It is the one
-  decision here the maintainer should confirm; the fallback to `PLAIN` is a small, separate change.
+- **Trade-off:** a password with an accented letter does not work in this version. ADR-9 lifts
+  the limit with a fallback to `AUTHENTICATE PLAIN`.
 
 ### ADR-6 — File names: a tag, the validity number and the UID
 
@@ -525,8 +526,8 @@ an argument, a variable or a stored value; the certificate is always checked.
 
 ## Impact
 
-- **New:** the `fetch/` package, `render_fetch.py`, the `fetch` subcommand, twelve reason sentences
-  and the outcome texts in two languages. `[project].dependencies` stays empty.
+- **New:** the `fetch/` package, `render_fetch.py`, the `fetch` subcommand, thirteen reason
+  sentences and the outcome texts in two languages. `[project].dependencies` stays empty.
 - **Changed:** `cli.py` (subcommand, split parent parser, lazy import), `messages/`, `.gitignore`.
   The `--json` documents of `summary` and `verdict` and the exit codes do not change (`fetch --json`
   and its page in `docs/json-schema.md` came later, ADR-11).

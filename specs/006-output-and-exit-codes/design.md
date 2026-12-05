@@ -346,7 +346,7 @@ Portuguese: OEM code page 850, ANSI 1252; Windows PowerShell 5.1; the text `não
 
 | Where the text goes | `sys.stdout.encoding` | What the reader sees |
 | --- | --- | --- |
-| Console, run directly (cmd.exe, PowerShell, Windows Terminal) | `utf-8` (the console API, PEP 528), `isatty` true | Correct, whatever `chcp` says. Measured by the maintainer on Python 3.15.2 in cmd.exe, chcp 850. |
+| Console, run directly (cmd.exe, PowerShell, Windows Terminal) | `utf-8` (the console API, PEP 528), `isatty` true | Correct, whatever `chcp` says. Measured on Python 3.15.2 in cmd.exe, chcp 850. |
 | Python 3.15 (UTF-8 mode on by default), cmd.exe `> file` then `type file`, chcp 850 | `utf-8`, `isatty` false | The file holds correct UTF-8 (`c3 a3`), but the reader decodes in cp850: `n├úo dom├¡nio`. A UTF-8 stream is not a reader that agrees. |
 | cmd.exe `>` or `\| more`, `chcp` 850, 437, 1252 or 65001 | `cp1252` in all four | The file holds cp1252; read as cp850 it shows `nÒo domÝnio`. `chcp` changes nothing. |
 | PowerShell 5.1 `>` | `cp1252` | PowerShell decodes the pipe with the OEM page and writes UTF-16: `nÒo domÝnio`. |

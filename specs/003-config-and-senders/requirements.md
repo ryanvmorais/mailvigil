@@ -28,12 +28,12 @@ So this spec adds the two things the later specs need to talk about senders:
   or say that it is unknown. "Unknown" is the interesting answer: it is exactly what the owner must
   see before hardening the policy.
 
-The starting point is the pair of constants in a script of the maintainer's, outside this repository
-(`DOMINIO_PADRAO` and `REMETENTES_CONHECIDOS`, a selector to name dictionary), which become
-configuration. Reading it closely shows a gap this spec closes: the script trusts the selector
-alone. A selector is a label chosen by whoever signs, so a stranger can sign with the selector
-`resend` under their own domain and be shown as "Resend". Identification must therefore also look
-at *whose domain* signed, and whether the signature passed.
+The starting point is the pair of constants of the prototype that spec 002 carried over (the domain
+and a selector to name dictionary), which become configuration. Reading it closely shows a gap this
+spec closes: the prototype trusted the selector alone. A selector is a label chosen by whoever
+signs, so a stranger can sign with the selector `resend` under their own domain and be shown as
+"Resend". Identification must therefore also look at *whose domain* signed, and whether the
+signature passed.
 
 The repository is public and nothing is published yet. This spec adds a library layer, not a
 command (as 002 did): the command, and with it where the file is looked for, arrives with `004`.
@@ -65,7 +65,7 @@ command (as 002 did): the command, and with it where the file is looked for, arr
 
 ## Personas
 
-- As the **maintainer** (and any domain owner), I want to write down once which selector is which
+- As a **domain owner,** I want to write down once which selector is which
   service, so that the next run names my senders and puts a stranger on a line of its own.
 - As a **user who copied an example config** and mistyped a key, I want a clear error that names the
   key and the line, so that I do not read a wrong summary and believe it.
@@ -333,7 +333,7 @@ and are Resolved decisions 6 to 10.
 ## Resolved decisions
 
 1. **The selector alone is not trusted** (RF-06): it counts only on a passing signature under the
-   owner's domain or a subdomain. This closes a gap in the source script and is the reason
+   owner's domain or a subdomain. This closes a gap in the prototype and is the reason
    identification belongs in this spec and not in the summary.
 2. **The loader takes a path and nothing else.** Looking for the file (current folder, `--config`,
    a user config directory) is the command's job (spec `004`); this layer is testable with
@@ -342,12 +342,11 @@ and are Resolved decisions 6 to 10.
    answer, and the answer is a security decision.
 4. **No built-in table of well-known services.** Selectors such as `default`, `selector1` or `k1`
    are shared by unrelated services, and a wrong built-in name would be shown as fact. The owner's
-   map is the only source; an unknown sender is shown as unknown. A table of curated, unambiguous
-   defaults can be reconsidered after v1.0.0 if users ask.
+   map is the only source; an unknown sender is shown as unknown.
 5. **No recursion into the file format**: no includes, no variables, no environment expansion
    (RNF-02). A configuration is a short, readable list.
-6. **One `domain` in 1.0.0.** `ingest` takes one domain and the verdict is per domain; a list can
-   be added later without breaking the file format.
+6. **One `domain` in 1.0.0.** `ingest` takes one domain and the verdict is per domain; the file
+   format leaves room for a list, which spec `010` added.
 7. **Identify by DKIM selector only.** A sender that passes only SPF is shown as unknown, which is
    the safe failure; an SPF-domain table is the next step if real reports need it. *Amended on
    2026-10-30 (issue #78): the SPF-domain table and an address-range table were added (RF-09 to

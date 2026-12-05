@@ -147,8 +147,8 @@ fails, the code is wrong.
 
 ## Stage 4 — Close (RF-01 to RF-09, all RNF)
 
-- [x] Validate end to end with synthetic data built by a throwaway script outside the repository
-  (in the scratchpad): an `.eml` per provider shape (zip, gz, xml, an attachment with no name), a
+- [x] Validate end to end with synthetic data built by a throwaway script outside the repository:
+  an `.eml` per provider shape (zip, gz, xml, an attachment with no name), a
   mailbox of 200 messages of which 5 are reports, a mailbox with one 20 MiB message, one with no
   separators; run `mailvigil summary` and `mailvigil verdict` over them in both languages and with
   `--json`. Record what was seen, including the time and the peak memory of the large cases.

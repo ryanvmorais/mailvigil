@@ -2,7 +2,8 @@
 The vocabulary of refusals: why a file or a document was not turned into a report.
 
 A refusal is a typed exception carrying a machine-readable ``Reason``. The user-facing text is built
-from the reason by a later spec (English and Portuguese); the ``detail`` is for logs and debugging.
+from the reason by the message catalog (``messages/``, English and Portuguese); the ``detail`` is
+for logs and debugging.
 """
 
 from __future__ import annotations
@@ -14,7 +15,8 @@ class Reason(StrEnum):
     """
     Why a file was refused.
 
-    The values are the stable keys later specs translate, so they never change once released.
+    The values are the stable keys the message catalog translates, so they never change once
+    released.
 
     Attributes:
         UNSUPPORTED_EXTENSION (str): The suffix is not ``.xml``, ``.gz`` or ``.zip``.

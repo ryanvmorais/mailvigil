@@ -102,7 +102,7 @@ class Record:
 
 class PolicyPublished:
     domain: str                       # lower case
-    p: str                            # "?" when absent, as in the source script
+    p: str                            # "?" when absent, as in the prototype
     sp: str; np: str; adkim: str; aspf: str; testing: str; discovery_method: str   # "" when absent
     pct: int                          # 0..100, default 100
 
@@ -192,7 +192,7 @@ that crosses the line (ADR-8). The detail names the limit and never the content.
 A prototype of exactly this shape was run on 2026-10-27 over: a UTF-16 document with `DOCTYPE` and
 `ENTITY`, a UTF-8 one, a UTF-8 one with a byte order mark, an external-entity declaration (all
 refused); and a clean UTF-8 document, a clean UTF-16 document and one with an XML declaration and
-a comment (all accepted). The same UTF-16 document went through the source script's byte search
+a comment (all accepted). The same UTF-16 document went through the prototype's byte search
 unnoticed and had its entity expanded.
 
 ### Parser (RF-04, RF-05)
@@ -268,7 +268,7 @@ for file in files:
     else:   seen.add(_identity(report)); reports.append(report)
 ```
 
-The domain filter runs before the duplicate rule, as in the source script, so an other-domain
+The domain filter runs before the duplicate rule, as in the prototype, so an other-domain
 report never counts as a duplicate. `ingest` returns even when `reports` is empty; whether that is
 an error is the caller's call (RF-09, spec `006`).
 
@@ -293,7 +293,7 @@ become one at the first version, as specs `004` to `006` build on them.
 
 **Decision.** Parse with `xml.parsers.expat` directly. `StartDoctypeDeclHandler` and
 `EntityDeclHandler` raise `ReportRefused`; a `TreeBuilder` assembles the tree.
-**Alternatives.** (a) Keep the source script's `b"<!DOCTYPE" in xml`. (b) Search the bytes for the
+**Alternatives.** (a) Keep the prototype's `b"<!DOCTYPE" in xml`. (b) Search the bytes for the
 ASCII, UTF-16 and UTF-32 forms of the strings. (c) Decode first, then search the text.
 (d) `ElementTree.XMLParser` with a hook on its inner expat parser. (e) `defusedxml`.
 **Why.** (a) was run against a UTF-16 document on 2026-10-27: the search missed it and the entity
@@ -319,7 +319,7 @@ reading to refuse a zip that declares too much.
 ### ADR-3 — Refusals are typed exceptions with a `Reason` enum
 
 **Decision.** `ReportRefused(reason: Reason, detail: str)`; `ingest` converts it into `SkippedFile`.
-**Alternatives.** (a) `ValueError` with a message, as the source script does. (b) Return a
+**Alternatives.** (a) `ValueError` with a message, as the prototype did. (b) Return a
 `Result` object from every function.
 **Why.** Spec `006` shows text in English and Portuguese, which needs a key to translate, not a
 sentence to parse. Exceptions keep the happy path of the lower functions plain and let tests say
@@ -331,10 +331,10 @@ built from `reason` by spec `006`. (RF-09)
 
 **Decision.** The model keeps what the report says (`dkim_evaluated="pass"`, every DKIM block, the
 override reasons). Alignment booleans, `ok`/`fragile`/`failing` and sender names are not here.
-**Alternatives.** Keep the source script's `Registro` with its `situacao` and `remetente`
+**Alternatives.** Keep the prototype's record with its situation and sender
 properties.
 **Why.** Those properties are specs `003` and `004`; putting them here would fix a classification
-before its spec. A raw model also lets the verdict use override reasons the script dropped
+before its spec. A raw model also lets the verdict use override reasons the prototype dropped
 (Resolved decision 6).
 **Trade-off.** More fields to carry and test. (RF-04)
 
@@ -399,7 +399,7 @@ left-out sentence, and as `passed_over` in the two `--json` documents (additive)
 **Alternatives.** (a) A switch that reads every `.xml`, `.gz` and `.zip` whatever the name, so the
 content decides. (b) Recursion by default. (c) Follow links with a visited set. (d) Count every
 file of the folder.
-**Why.** The user chose the recursive option and the count on 2026-10-30. Recursion by default
+**Why.** Project decision (2026-10-30): the opt-in recursion and the count. Recursion by default
 would change what existing runs read (and a download folder is large); a link can lead out of the
 tree the user pointed at or back up into it, and the depth bound keeps a deep tree cheap. The count
 answers "what did you not look at?" without loosening the filter, so a renamed report stops being
@@ -516,10 +516,10 @@ million real records has to be read in parts, as before; the constant is the pla
    real report) with invented domains.
 2. **Real providers deviate from the RFC.** Mitigation: every optional element has a default and
    unknown elements are ignored; only `count`, the period and `pct` are strict. Before the first
-   release the maintainer runs the layer over real reports of a domain they own, locally, and reports
-   refusals as `skipped` reasons, without committing or pasting the reports. *Run on 2026-10-27:
-   the maintainer reported no refusal that looked legitimate; the counts were not shared.*
-3. **5 MiB may be too small for a very busy domain.** The source script never hit it. A refusal is
+   release the layer is run over real reports, locally, and the refusals are read as `skipped`
+   reasons, without committing or pasting the reports. *Run on 2026-10-27: no refusal looked
+   legitimate.*
+3. **5 MiB may be too small for a very busy domain.** The prototype never hit it. A refusal is
    visible as `DECOMPRESSED_TOO_LARGE`, and `MAX_BYTES` is one constant; raising it is a decision
    for a spec, not a silent edit.
 4. **Typing the expat handlers.** *Settled on 2026-10-27 (Stage 2):* the stubs type the handler

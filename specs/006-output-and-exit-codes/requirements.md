@@ -22,8 +22,8 @@ person reading English on a terminal. Three things are still open, each one prom
 - **The exit codes are provisional.** `0`, `1` and `2` come from 004 and `3` and `4` from 005, and
   both specs say "provisional until 006". Once `1.0.0` is published a script will depend on them, and
   changing a code then is a breaking change.
-- **The text is English only.** The maintainer's audience, and the owners of small domains this
-  tool is for, are largely Brazilian. The text of both commands lives in `render.py` and
+- **The text is English only.** The owners of small domains this tool is for are largely
+  Brazilian. The text of both commands lives in `render.py` and
   `render_verdict.py` precisely so a second language does not need a second implementation.
 
 The job of this spec is to **freeze what a script and a reader may rely on** before `1.0.0`, and to
@@ -289,7 +289,7 @@ Two things keep the contract honest:
 - **Given** the tests, the docs and the schema example
   **When** they need a report, an address or a domain
   **Then** they use the documentation ranges and domains of 004 RNF-07. No real report, IP or
-  domain of the maintainer enters the repository.
+  domain enters the repository.
 
 ### RNF-07 — Fits the Python floor
 

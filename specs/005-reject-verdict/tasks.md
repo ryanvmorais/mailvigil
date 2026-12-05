@@ -167,12 +167,11 @@ other stages; the rules, the thresholds and the exit codes do not change.
 
 ## Stage 6 — Close the spec
 
-- [x] Validate the layout and the thresholds by hand on the maintainer's own reports (they never
-  enter the repository). Record only what was learned and changed, in a sentence, without domains,
-  addresses or counts that identify them. If a threshold is wrong, change the constant, its tests
-  and the requirements' Resolved decision, tests first. — Risk 1, RF-02 — result recorded when run
-  (2026-10-28): the maintainer had no real report at hand, so this ran on 12 synthetic sets outside
-  the repository (deleted afterwards): clean, short, recognized and unrecognized failures, the 0.5%
+- [x] Validate the layout and the thresholds by hand, outside the repository. Record only what was
+  learned and changed, in a sentence, without domains, addresses or counts that identify them. If a
+  threshold is wrong, change the constant, its tests and the requirements' Resolved decision, tests
+  first. — Risk 1, RF-02 — result (2026-10-28): run on 12 synthetic sets outside the repository
+  (deleted afterwards): clean, short, recognized and unrecognized failures, the 0.5%
   edge, 28 days and 100 messages on both sides, already at `p=reject`, `quarantine` with `pct` and
   `sp`, IPv6, a 100-character service name, mixed `.xml`/`.gz`/`.zip`, and skipped, duplicate and
   other-domain files. Answers, codes and the 80-column limit held and nothing needed a change.

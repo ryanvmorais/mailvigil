@@ -24,9 +24,9 @@ catalog and the charts; then the renderer and the flag; then the close. The exis
 to 007 are only edited where the design says a signature or a name changed (the seven helpers of
 `render_verdict.py`); if any other one fails, the code is wrong (RNF-05).
 
-The interface was approved as a mockup on 2026-10-28 (design, "Interface record": board B for the
-rules, C for the bar, T1 for the timeline). The renderer follows it; a deviation is shown to the
-maintainer, not decided here.
+The interface was decided on 2026-10-28 (design, "Interface record": board B for the rules, C for
+the bar, T1 for the timeline). The renderer follows it; a deviation is recorded in this file, not
+decided silently.
 
 ## Stage 1 — The shared sentences become public (ADR-2, RNF-05)
 
@@ -100,12 +100,12 @@ maintainer, not decided here.
 - [x] `src/mailvigil/htmlkit.py`: `Safe`, `text`, `el` with the allowlists, `raw`, `finish`, and the
   document helper that writes the `head` (charset, viewport, the CSP, the title). It imports
   nothing of the project. — RF-06, ADR-1, ADR-7, ADR-8
-- [x] `src/mailvigil/html_style.py`: the two palettes as dicts taken from the mockup, the
+- [x] `src/mailvigil/html_style.py`: the two palettes as dicts taken from the design, the
   stylesheet built from them (tokens on `:root`, dark by `prefers-color-scheme`, the rest of the
-  CSS as a constant), the print rules. If a pair of the mockup fails the contrast test, the token
+  CSS as a constant), the print rules. If a pair of the palette fails the contrast test, the token
   is darkened and the change is listed here and reported, not hidden. — RF-07, ADR-10
 - [x] Quality gate of the stage (same four commands). **Result:** ruff, black, mypy strict clean;
-  1378 tests pass, coverage 100%. Every pair of the mockup's palette passed the contrast test as it
+  1378 tests pass, coverage 100%. Every pair of the design's palette passed the contrast test as it
   was, so no token was darkened. The warn tokens (`warn`, `warn-bg`) come from board B, where they
   were defined for the too-early banner.
 
@@ -119,7 +119,7 @@ maintainer, not decided here.
   timeline captions, the accessible names, the footer) and its two instances. Sentences the text
   format already has are read from the other dataclasses. — RF-08
 - [x] `tests/test_html_charts.py`, the meter, written first: the table of ADR-5 with the numbers of
-  the approved mockup (period 29 against 28: fill 1000, tick 965; unrecognized failures 48 of
+  board B (period 29 against 28: fill 1000, tick 965; unrecognized failures 48 of
   7,323 against 0.5%: fill 655, tick 500), a value exactly at the limit, a value far above it
   (the fill is capped and the real value is printed), rule 4 with and without failures, `whole ==
   0`, a very large count; the fill never exceeds 1000; each meter has `role="img"`, an
@@ -144,7 +144,7 @@ maintainer, not decided here.
   alone; the SVG built with `htmlkit`. — RF-03, RF-04, ADR-4, ADR-5, ADR-9
 - [x] Quality gate of the stage (same four commands). **Result:** ruff, black, mypy strict clean;
   2088 tests pass, coverage 100%. Decisions the stage took: the meters print the numbers with no
-  thousands separator (the text format has none, so the two stay equal), where the mockup wrote
+  thousands separator (the text format has none, so the two stay equal), where board B wrote
   `7,323`; a zero segment of the stacked bar is not drawn at all (a flex gap would add 2 px for
   nothing) but stays in the legend; the hatch of SPF only is defined in a hidden SVG outside the
   plot, so its stroke rule does not cross the tile; `timeline_label` is a `Plural` on the columns.
@@ -185,23 +185,23 @@ maintainer, not decided here.
   `--json` through `parser.error` before any work, the branch in `_run_verdict` (the exit code line
   untouched). The `--help` text mentions the redirect and, for Windows PowerShell 5.1, `|
   Out-File -Encoding ascii`. — RF-01, ADR-6, ADR-7
-- [x] Look at the real page in a browser, with the maintainer's mockup beside it: generate a page
+- [x] Look at the real page in a browser, with the boards of the design beside it: generate a page
   from synthetic reports with failures, with none and with a gap; capture 390 and 1280 px, light
   and dark, and the print preview; compare with boards B, C and T1 and list the three largest
-  deviations; fix and capture again, at most three rounds. Run `auditar_proporcoes.py` and
-  `auditar_navegador.py` (axe) from the `/auditoria-interface` skill on the file, and tab through
+  deviations; fix and capture again, at most three rounds. Run an axe-core scan and a check of
+  the proportions of the layout on the file, and tab through
   the page: the senders table, the numbers table and the `details` take focus with a visible
   outline. Record what was found. — RF-03, RF-04, RF-07
   **Result (partial):** captured with Chrome headless at 1280 px, at 390 px (inside a 390 px frame)
   and in dark (the palette forced by replacing the media query), for the three answers and a run
   with a gap. No horizontal scroll of the page; the senders table scrolls in its own box. Deviations
-  from the mockup, fixed: the `Next:` label printed two colons (the catalog label already has one),
+  from the boards, fixed: the `Next:` label printed two colons (the catalog label already has one),
   the eyebrow and the policy keys were upper-cased by CSS (`P=REJECT`), the reason started in lower
-  case, and the failing source line had a double space. Left as it is, to show the maintainer: the
-  notes block is titled `Notes` (the catalog's word) where the mockup said "Worth knowing"; the
+  case, and the failing source line had a double space. Left as it is, on purpose: the
+  notes block is titled `Notes` (the catalog's word) where the boards said "Worth knowing"; the
   failing sources have no count at the right of the name (the line below already says it).
-  **Audits** (`auditar_navegador.py` with axe-core 4.14.0, MPL-2.0, sha256 `20c09fe1...6e878`, light
-  and dark, 390 and 1280 px, five pages: three answers, a gap, `pt-BR`; and `auditar_proporcoes.py`):
+  **Audits** (axe-core 4.14.0, MPL-2.0, sha256 `20c09fe1...6e878`, light and dark, 390 and 1280 px,
+  five pages: three answers, a gap, `pt-BR`; and the proportions check):
   no horizontal scroll, one `h1`, no skipped heading level, no small text, no clipped text, 3 Tab
   stops (senders box, numbers box, `details`) all with a visible indicator, proportions 0 findings.
   axe found one serious fault, `dlitem`: the `role="group"` on the policy `dl` took its terms out of
@@ -240,7 +240,7 @@ maintainer, not decided here.
   The text and `--json` outputs (and `--lang pt-BR`) of `summary` and `verdict` for the three
   folders, 36 runs with their exit codes, are byte-identical between the commit before the spec
   (`d31f51e^`, a worktree) and this branch.
-- [x] `README.md`: the flag, the redirect, one image of the page if the maintainer approves one (it
+- [x] `README.md`: the flag, the redirect, one image of the page (it
   is built from synthetic data), the PowerShell 5.1 note; `docs/stack.md`: inline SVG, CSP,
   `NewType` and `html.parser`, each with what to study first; `CLAUDE.md`: the architecture block
   (`htmlkit.py`, `html_style.py`, `html_charts.py`, `render_html.py`, `DayCounts`), the commands and

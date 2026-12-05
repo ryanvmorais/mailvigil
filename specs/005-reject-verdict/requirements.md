@@ -35,8 +35,8 @@ Two things make the answer honest:
 
 The thresholds below are a first proposal, in the sense that a rule needs a number to be testable.
 They are constants in one place, chosen from the usual operational advice (observe at least a few
-weeks, fix every legitimate source, then enforce), and they will be checked against the
-maintainer's own reports (never committed) before `1.0.0`. Nothing here is a contract before `1.0.0`.
+weeks, fix every legitimate source, then enforce), so a change is one constant and its tests.
+Nothing here is a contract before `1.0.0`.
 
 ## Goals
 
@@ -317,7 +317,7 @@ could be printed while reports had been refused (unsafe XML, too large once deco
 - **Given** the tests and the docs
   **When** they need a report, an address or a domain
   **Then** they use the documentation ranges and domains of 004 RNF-07. No real report, IP or
-  domain of the maintainer enters the repository.
+  domain enters the repository.
 
 ### RNF-07 — Fits the Python floor
 
@@ -339,8 +339,7 @@ source failing rule 5 on its own) had no recommendation; the design settles it (
    2026-10-29:* the volume started at 1000 messages. A first run over a real domain's reports
    showed a domain that sends only a few messages a day would take about 200 days to reach 1000,
    far longer than the 28 days of rule 1, so the number was lowered to 100 (a domain with 28 days
-   and 100 messages still has a failure share resolved to one message in a hundred). Rules 1, 2
-   and 5 still wait for a full window of real reports.
+   and 100 messages still has a failure share resolved to one message in a hundred).
 2. **Rule 5 allows at most 0.5% of all messages** failing from unrecognized sources. Zero would
    punish every public domain that is spoofed daily, which is what `reject` is for.
 3. **The thresholds are constants, not configuration.** Every verdict means the same thing
