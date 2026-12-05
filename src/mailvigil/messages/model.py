@@ -145,6 +145,8 @@ class SummaryMessages:
         key_other_domains (str): The label of the reports of other domains.
         key_passed_over (str): The label of the files a folder search passed over by name.
         reasons (Mapping[Reason, str]): One phrase per refusal of a file.
+        not_found (str): The phrase of a path that does not exist, said in place of the
+            ``UNREADABLE`` one.
         skipped_more (str): The words that count what a list left out (the files skipped, the SPF
             domains of a source on the page); ``{n}``.
     """
@@ -191,6 +193,7 @@ class SummaryMessages:
     key_other_domains: str
     key_passed_over: str
     reasons: Mapping[Reason, str]
+    not_found: str
     skipped_more: str
 
 

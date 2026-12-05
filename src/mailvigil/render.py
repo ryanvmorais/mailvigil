@@ -52,10 +52,28 @@ RULE = "=" * _WIDTH
 # the catalog; the code below reads them from the ``Messages`` it is given.
 _REASON_PHRASES = ENGLISH.summary.reasons
 
+# The detail a reader gives a path that does not exist. The reason stays ``UNREADABLE``, which the
+# JSON keeps (docs/json-schema.md), but the text says "not found": a typo in a path is the common
+# case, and "could not be read" sends the user to look at permissions instead.
+_MISSING = FileNotFoundError.__name__
+
 
 # ---------------------------------------------------------------------------
 # Helpers
 # ---------------------------------------------------------------------------
+
+
+def _is_missing(file: SkippedFile) -> bool:
+    """
+    Tell whether a skipped file was refused because its path does not exist.
+
+    Args:
+        file (SkippedFile): The refused file.
+
+    Returns:
+        bool: ``True`` for an ``UNREADABLE`` file whose detail is ``FileNotFoundError``.
+    """
+    return file.reason is Reason.UNREADABLE and file.detail == _MISSING
 
 
 def share_tenths(part: int, whole: int) -> int:
@@ -585,11 +603,23 @@ def _left_out(
     if passed_over:
         keys.append(text.key_passed_over)
     key_width = _key_width(*keys)
-    reasons = ", ".join(f"{number} {text.reasons[reason]}" for reason, number in by_reason)
+    missing = sum(1 for file in skipped if _is_missing(file))
+    counts: list[tuple[int, str]] = []
+    for reason, number in by_reason:
+        if reason is Reason.UNREADABLE and missing:
+            # The missing paths are counted apart, so the count agrees with the line of each file.
+            if number > missing:
+                counts.append((number - missing, text.reasons[reason]))
+            counts.append((missing, text.not_found))
+        else:
+            counts.append((number, text.reasons[reason]))
+    # The biggest count first, as ``summarize`` orders the reasons; a tie keeps that order.
+    counts.sort(key=lambda count: -count[0])
+    reasons = ", ".join(f"{number} {phrase}" for number, phrase in counts)
     count = str(len(skipped)) + (f" ({reasons})" if reasons else "")
     lines = [_field(text.key_skipped, count, key_width)]
     for file in skipped[:_LIMIT]:
-        phrase = text.reasons[file.reason]
+        phrase = text.not_found if _is_missing(file) else text.reasons[file.reason]
         # The phrase is the part that must survive, so it is the name that is cut.
         label = file.path.name or str(file.path)
         if file.part:

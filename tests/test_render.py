@@ -668,6 +668,41 @@ def test_a_skipped_file_name_with_an_escape_sequence_is_shown_cleaned() -> None:
     assert "    bad[2Jname .xml: not a DMARC report" in text.split("\n")
 
 
+def test_a_path_that_does_not_exist_is_said_not_found_and_counted_apart() -> None:
+    """A missing path says "not found"; a file the system refused still "could not be read"."""
+    summary = make_summary(
+        skipped=(
+            SkippedFile(Path("reports") / "gone.zip", Reason.UNREADABLE, "FileNotFoundError"),
+            SkippedFile(Path("reports") / "locked.zip", Reason.UNREADABLE, "PermissionError"),
+        ),
+        skipped_by_reason=((Reason.UNREADABLE, 2),),
+    )
+    assert section(render(summary), "Left out")[1:4] == [
+        "  skipped files  2 (1 could not be read, 1 not found)",
+        "    gone.zip: not found",
+        "    locked.zip: could not be read",
+    ]
+
+
+def test_the_missing_paths_take_their_place_among_the_counts_by_size() -> None:
+    """Counted apart, the missing paths still come in the order of the biggest count first."""
+    gone = tuple(
+        SkippedFile(Path(f"gone{i}.zip"), Reason.UNREADABLE, "FileNotFoundError") for i in range(3)
+    )
+    summary = make_summary(
+        skipped=(
+            *gone,
+            SkippedFile(Path("locked.zip"), Reason.UNREADABLE, "PermissionError"),
+            skipped("a.txt"),
+            skipped("b.txt"),
+        ),
+        skipped_by_reason=((Reason.UNREADABLE, 4), (Reason.NOT_A_REPORT, 2)),
+    )
+    assert section(render(summary), "Left out")[1] == (
+        "  skipped files  6 (3 not found, 2 not a DMARC report, 1 could not be read)"
+    )
+
+
 @pytest.mark.parametrize("reason", list(Reason))
 def test_every_reason_prints_as_a_phrase_never_as_its_key(reason: Reason) -> None:
     summary = make_summary(skipped=(skipped("x.xml", reason),), skipped_by_reason=((reason, 1),))

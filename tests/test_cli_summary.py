@@ -394,6 +394,19 @@ def test_every_file_refused_prints_the_skipped_counts(
     assert "2" in captured.err
 
 
+def test_a_path_that_does_not_exist_is_said_not_found(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """A mistyped path says "not found", not "could not be read", and the code is still 1."""
+    code = main(["summary", str(tmp_path / "gone.zip"), "--domain", "example.com"])
+
+    captured = capsys.readouterr()
+    assert code == 1
+    assert captured.out == ""
+    assert "    gone.zip: not found" in captured.err.splitlines()
+    assert "could not be read" not in captured.err
+
+
 def test_all_reports_of_another_domain_print_the_filtered_count(
     reports: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
