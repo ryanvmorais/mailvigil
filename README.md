@@ -13,18 +13,6 @@
 the aggregate reports (RUA) your mail providers send you and tells you, in plain language, who is
 sending mail as your domain and whether it is safe to move your policy to `p=reject`.**
 
-Everyone who deploys DMARC receives daily XML files (usually inside a `.zip` or `.gz`) from each
-provider, and nobody reads them. The result is people who stay on `p=none` forever, afraid of
-blocking legitimate mail. MailVigil reads them for you, groups the traffic by sender, and gives a
-verdict with an explicit, documented criterion instead of a wall of numbers.
-
-It is built for site owners, developers, agencies and infrastructure freelancers who are rolling
-out DMARC, and it runs entirely on your machine: your reports are never sent to anyone.
-
-> **Status:** stable, from `1.0.0`. The commands, the exit codes, the `--json` documents and the
-> configuration file are a contract that changes only in a major version; what is public and what
-> is not is in [docs/stability.md](https://github.com/ryanvmorais/mailvigil/blob/main/docs/stability.md).
-
 **Install:** `pipx install mailvigil` or `uv tool install mailvigil` (Python 3.12 or newer, nothing
 else). Then `mailvigil verdict --config mailvigil.toml reports/`.
 
@@ -37,6 +25,18 @@ else). Then `mailvigil verdict --config mailvigil.toml reports/`.
 reports gives `READY` and `0`. The recording is
 [`docs/demo/verdict.cast`](https://github.com/ryanvmorais/mailvigil/blob/main/docs/demo/verdict.cast), made by
 [`docs/demo/build_demo.py`](https://github.com/ryanvmorais/mailvigil/blob/main/docs/demo/build_demo.py); play it with `asciinema play`.*
+
+Everyone who deploys DMARC receives daily XML files (usually inside a `.zip` or `.gz`) from each
+provider, and nobody reads them. The result is people who stay on `p=none` forever, afraid of
+blocking legitimate mail. MailVigil reads them for you, groups the traffic by sender, and gives a
+verdict with an explicit, documented criterion instead of a wall of numbers.
+
+It is built for site owners, developers, agencies and infrastructure freelancers who are rolling
+out DMARC, and it runs entirely on your machine: your reports are never sent to anyone.
+
+> **Status:** stable, from `1.0.0`. The commands, the exit codes, the `--json` documents and the
+> configuration file are a contract that changes only in a major version; what is public and what
+> is not is in [docs/stability.md](https://github.com/ryanvmorais/mailvigil/blob/main/docs/stability.md).
 
 ## What it does
 
@@ -76,105 +76,6 @@ Brazilian Portuguese with `--lang pt-BR` ([Language](#language)) and stable exit
 
 Not planned, on purpose: indexing in Elasticsearch, a web dashboard served by the tool and sending
 e-mail, each with its reason in [Permanent non-goals][non-goals].
-
-## Configuration
-
-MailVigil names a sender from what its reports say (a DKIM selector, an SPF domain or the address
-it came from), using maps you write. The file is TOML, and the names below are invented:
-
-```toml
-domain = "example.com"
-
-[senders]
-newsletter = "Example Mailer (newsletters)"
-mailbox = "Example Mail (staff mailboxes)"
-"k1.v2" = "Example Campaigns"
-
-[spf]
-"bounce.example.com" = "Example Relay (SPF only)"
-
-[ips]
-"192.0.2.0/24" = "Example Office (own mail server)"
-```
-
-- **Start with an empty `[senders]`** and fill it from what the first summary shows as unknown.
-- **A selector must identify one service.** Names such as `default` are shared by unrelated
-  services, so MailVigil ships no built-in table and shows an unlisted sender as unknown.
-- **A selector with a dot is written in quotes** (`"k1.v2"`). Without them TOML reads `k1.v2` as a
-  nested table and MailVigil refuses the file.
-- **A selector alone is not trusted.** It names a service only on a passing DKIM signature under
-  your domain or one of its subdomains; the same selector under another domain is reported as a
-  foreign domain.
-- **`[spf]` names a sender that authenticates by SPF alone.** The key is the domain the report
-  shows under SPF (a `bounce.` subdomain of yours, say), it must be your domain or a subdomain of
-  it, and the match is exact. A domain of a shared service (`amazonses.com`) can never align with
-  your domain, so MailVigil refuses it instead of keeping a line that never matches. When a row is
-  unrecognized, the summary lists the SPF domains that passed under your domain on it. SPF says
-  which servers may send for that name, so when its record includes a shared provider, every
-  customer of that provider passes as well: use `[spf]` for a name whose record lists only servers
-  you control, and prefer a DKIM selector otherwise.
-- **`[ips]` names a sender by address range** (a CIDR block or a single address, IPv4 or IPv6) and
-  only counts on a record that also passed DKIM or SPF under your domain: the address says who
-  connected, not that the mail is yours. Use it for servers you alone control; a range on shared
-  hosting would name every tenant. A range wider than a `/16` (IPv4) or a `/32` (IPv6) is refused.
-  The narrowest range wins.
-- **Quote the keys of `[spf]` and `[ips]`.** They hold dots, slashes or colons, which TOML reads as
-  nested tables or refuses.
-- **The order is selector, then SPF domain, then address range.** The first that holds names the
-  sender; a failed or foreign selector does not stop an SPF domain or a range from naming it.
-- **The file is strict.** An unknown key (`domian`), a duplicate selector or a control character in
-  a name is an error with a reason, never a silent guess, because a typo would change the answer.
-
-`mailvigil summary --config FILE` reads it. Without `--config` the command reads `mailvigil.toml`
-in the current folder, if there is one; with neither a file nor `--domain` it asks for one.
-
-The same file can also hold the mailbox settings of `mailvigil fetch`, in a `[fetch]` table
-(see [Fetch](#fetch)); the password is never one of its keys.
-
-### Several domains
-
-One file can look after several domains: an array of tables, `[[domains]]`, each with its own
-identity maps. The file is one form or the other, never a blend: with `[[domains]]` the top-level
-`domain`, `[senders]`, `[spf]` and `[ips]` are refused. `[fetch]` stays at the top level.
-
-```toml
-[[domains]]
-domain = "example.com"
-
-[domains.senders]
-newsletter = "Example Mailer (newsletters)"
-
-[domains.spf]
-"bounce.example.com" = "Example Relay (SPF only)"
-
-[[domains]]
-domain = "example.org"
-
-[domains.senders]
-shop = "Example Shop (receipts)"
-```
-
-- **Each domain keeps its own maps.** A selector, an SPF domain or an address range names a sender
-  for the domain it is written under and for no other; an `[spf]` key must be within its own domain.
-- **`--domain` picks, it does not add.** Without it, a run covers every domain of the file. With one
-  or more `--domain` values (repeat the option) it covers only those, in the order of the file, and a
-  value that is not in the file is refused. Without a file, each `--domain` is a domain with empty
-  maps, as for one domain.
-- **The reports are read once**, whatever the number of domains, and each report goes to the domain
-  it belongs to. A domain with no report yet is `too early`; the run is refused only when no domain
-  has a report.
-- **At most 50 domains**, and the same domain twice (even as `bücher.example` and its `xn--` form) is
-  a duplicate and is refused.
-- **`summary` and `verdict` print one block per domain**, set apart by a rule line; `verdict` ends
-  with a line that counts the answers. There is no combined answer, because one for a mix of
-  domains would say nothing about any of them.
-
-An internationalized domain can be written as it is read: `bücher.example` in `domain`, in
-`--domain` or as an `[spf]` key becomes `xn--bcher-kva.example`, the form the reports carry, and
-that is what is printed. The conversion is the standard library's `idna` codec (IDNA 2003), so a
-name it would change (`faß.example` becomes `fass.example`), that is not valid or that uses a
-character newer than Unicode 3.2 is refused with the advice to write its `xn--` form, which is
-always accepted.
 
 ## Quick start
 
@@ -513,6 +414,105 @@ remetentes que ficaram quietos neste período, não são cobertos.
 
 Numbers keep the decimal point in both languages, `--json` has no language (its identifiers do not
 change), `--help` stays in English, and neither the language nor `--json` changes an exit code.
+
+## Configuration
+
+MailVigil names a sender from what its reports say (a DKIM selector, an SPF domain or the address
+it came from), using maps you write. The file is TOML, and the names below are invented:
+
+```toml
+domain = "example.com"
+
+[senders]
+newsletter = "Example Mailer (newsletters)"
+mailbox = "Example Mail (staff mailboxes)"
+"k1.v2" = "Example Campaigns"
+
+[spf]
+"bounce.example.com" = "Example Relay (SPF only)"
+
+[ips]
+"192.0.2.0/24" = "Example Office (own mail server)"
+```
+
+- **Start with an empty `[senders]`** and fill it from what the first summary shows as unknown.
+- **A selector must identify one service.** Names such as `default` are shared by unrelated
+  services, so MailVigil ships no built-in table and shows an unlisted sender as unknown.
+- **A selector with a dot is written in quotes** (`"k1.v2"`). Without them TOML reads `k1.v2` as a
+  nested table and MailVigil refuses the file.
+- **A selector alone is not trusted.** It names a service only on a passing DKIM signature under
+  your domain or one of its subdomains; the same selector under another domain is reported as a
+  foreign domain.
+- **`[spf]` names a sender that authenticates by SPF alone.** The key is the domain the report
+  shows under SPF (a `bounce.` subdomain of yours, say), it must be your domain or a subdomain of
+  it, and the match is exact. A domain of a shared service (`amazonses.com`) can never align with
+  your domain, so MailVigil refuses it instead of keeping a line that never matches. When a row is
+  unrecognized, the summary lists the SPF domains that passed under your domain on it. SPF says
+  which servers may send for that name, so when its record includes a shared provider, every
+  customer of that provider passes as well: use `[spf]` for a name whose record lists only servers
+  you control, and prefer a DKIM selector otherwise.
+- **`[ips]` names a sender by address range** (a CIDR block or a single address, IPv4 or IPv6) and
+  only counts on a record that also passed DKIM or SPF under your domain: the address says who
+  connected, not that the mail is yours. Use it for servers you alone control; a range on shared
+  hosting would name every tenant. A range wider than a `/16` (IPv4) or a `/32` (IPv6) is refused.
+  The narrowest range wins.
+- **Quote the keys of `[spf]` and `[ips]`.** They hold dots, slashes or colons, which TOML reads as
+  nested tables or refuses.
+- **The order is selector, then SPF domain, then address range.** The first that holds names the
+  sender; a failed or foreign selector does not stop an SPF domain or a range from naming it.
+- **The file is strict.** An unknown key (`domian`), a duplicate selector or a control character in
+  a name is an error with a reason, never a silent guess, because a typo would change the answer.
+
+`mailvigil summary --config FILE` reads it. Without `--config` the command reads `mailvigil.toml`
+in the current folder, if there is one; with neither a file nor `--domain` it asks for one.
+
+The same file can also hold the mailbox settings of `mailvigil fetch`, in a `[fetch]` table
+(see [Fetch](#fetch)); the password is never one of its keys.
+
+### Several domains
+
+One file can look after several domains: an array of tables, `[[domains]]`, each with its own
+identity maps. The file is one form or the other, never a blend: with `[[domains]]` the top-level
+`domain`, `[senders]`, `[spf]` and `[ips]` are refused. `[fetch]` stays at the top level.
+
+```toml
+[[domains]]
+domain = "example.com"
+
+[domains.senders]
+newsletter = "Example Mailer (newsletters)"
+
+[domains.spf]
+"bounce.example.com" = "Example Relay (SPF only)"
+
+[[domains]]
+domain = "example.org"
+
+[domains.senders]
+shop = "Example Shop (receipts)"
+```
+
+- **Each domain keeps its own maps.** A selector, an SPF domain or an address range names a sender
+  for the domain it is written under and for no other; an `[spf]` key must be within its own domain.
+- **`--domain` picks, it does not add.** Without it, a run covers every domain of the file. With one
+  or more `--domain` values (repeat the option) it covers only those, in the order of the file, and a
+  value that is not in the file is refused. Without a file, each `--domain` is a domain with empty
+  maps, as for one domain.
+- **The reports are read once**, whatever the number of domains, and each report goes to the domain
+  it belongs to. A domain with no report yet is `too early`; the run is refused only when no domain
+  has a report.
+- **At most 50 domains**, and the same domain twice (even as `bücher.example` and its `xn--` form) is
+  a duplicate and is refused.
+- **`summary` and `verdict` print one block per domain**, set apart by a rule line; `verdict` ends
+  with a line that counts the answers. There is no combined answer, because one for a mix of
+  domains would say nothing about any of them.
+
+An internationalized domain can be written as it is read: `bücher.example` in `domain`, in
+`--domain` or as an `[spf]` key becomes `xn--bcher-kva.example`, the form the reports carry, and
+that is what is printed. The conversion is the standard library's `idna` codec (IDNA 2003), so a
+name it would change (`faß.example` becomes `fass.example`), that is not valid or that uses a
+character newer than Unicode 3.2 is refused with the advice to write its `xn--` form, which is
+always accepted.
 
 ## MailVigil vs. other tools
 

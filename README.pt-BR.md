@@ -14,18 +14,6 @@ linha de comando que lê os relatórios agregados (RUA) que seus provedores de e
 em linguagem simples, quem está enviando e-mail em nome do seu domínio e se é seguro mudar a sua
 política para `p=reject`.**
 
-Quem implanta o DMARC recebe todo dia um arquivo XML (geralmente dentro de um `.zip` ou `.gz`) de
-cada provedor, e ninguém lê. O resultado são pessoas que ficam em `p=none` para sempre, com medo de
-bloquear e-mail legítimo. O MailVigil lê por você, agrupa o tráfego por remetente e entrega um
-veredito com um critério explícito e documentado, em vez de uma parede de números.
-
-Ele é feito para donos de sites, desenvolvedores, agências e freelancers de infraestrutura que estão
-implantando o DMARC, e roda inteiro na sua máquina: seus relatórios nunca são enviados a ninguém.
-
-> **Status:** estável, desde a `1.0.0`. Os comandos, os códigos de saída, os documentos do `--json`
-> e o arquivo de configuração são um contrato que só muda numa versão major; o que é público e o
-> que não é está em [docs/stability.md](docs/stability.md) (em inglês).
-
 **Instalação:** `pipx install mailvigil` ou `uv tool install mailvigil` (Python 3.12 ou mais novo,
 nada além disso). Depois, `mailvigil verdict --config mailvigil.toml reports/ --lang pt-BR`.
 
@@ -39,6 +27,18 @@ DKIM, um mês de relatórios mais novos dá `READY` e `0`. A gravação está em
 padrão da ferramenta; com `--lang pt-BR` o texto sai como nos exemplos mais abaixo. A gravação é o
 arquivo [`docs/demo/verdict.cast`](docs/demo/verdict.cast), feito por
 [`docs/demo/build_demo.py`](docs/demo/build_demo.py); reproduza com `asciinema play`.*
+
+Quem implanta o DMARC recebe todo dia um arquivo XML (geralmente dentro de um `.zip` ou `.gz`) de
+cada provedor, e ninguém lê. O resultado são pessoas que ficam em `p=none` para sempre, com medo de
+bloquear e-mail legítimo. O MailVigil lê por você, agrupa o tráfego por remetente e entrega um
+veredito com um critério explícito e documentado, em vez de uma parede de números.
+
+Ele é feito para donos de sites, desenvolvedores, agências e freelancers de infraestrutura que estão
+implantando o DMARC, e roda inteiro na sua máquina: seus relatórios nunca são enviados a ninguém.
+
+> **Status:** estável, desde a `1.0.0`. Os comandos, os códigos de saída, os documentos do `--json`
+> e o arquivo de configuração são um contrato que só muda numa versão major; o que é público e o
+> que não é está em [docs/stability.md](docs/stability.md) (em inglês).
 
 ## O que ele faz
 
@@ -78,111 +78,6 @@ português do Brasil com `--lang pt-BR` ([Idioma](#idioma)) e códigos de saída
 
 Fora do plano, de propósito: indexar no Elasticsearch, um painel web servido pela ferramenta e o
 envio de e-mail, cada um com o seu motivo em [Não-objetivos permanentes][non-goals] (em inglês).
-
-## Configuração
-
-O MailVigil dá nome a um remetente a partir do que os relatórios dizem (um seletor DKIM, um domínio
-SPF ou o endereço de onde veio), usando mapas que você escreve. O arquivo é TOML, e os nomes abaixo
-são inventados:
-
-```toml
-domain = "example.com"
-
-[senders]
-newsletter = "Example Mailer (newsletters)"
-mailbox = "Example Mail (staff mailboxes)"
-"k1.v2" = "Example Campaigns"
-
-[spf]
-"bounce.example.com" = "Example Relay (SPF only)"
-
-[ips]
-"192.0.2.0/24" = "Example Office (own mail server)"
-```
-
-- **Comece com o `[senders]` vazio** e preencha a partir do que o primeiro resumo mostrar como
-  desconhecido.
-- **Um seletor precisa identificar um único serviço.** Nomes como `default` são compartilhados por
-  serviços sem relação, então o MailVigil não traz tabela embutida e mostra um remetente fora da
-  lista como desconhecido.
-- **Um seletor com ponto vai entre aspas** (`"k1.v2"`). Sem elas, o TOML lê `k1.v2` como uma tabela
-  aninhada e o MailVigil recusa o arquivo.
-- **Um seletor sozinho não é confiável.** Ele dá nome a um serviço só quando há uma assinatura DKIM
-  válida sob o seu domínio ou um subdomínio dele; o mesmo seletor sob outro domínio é apontado
-  como domínio estrangeiro.
-- **`[spf]` dá nome a um remetente que se autentica só por SPF.** A chave é o domínio que o relatório
-  mostra no SPF (um subdomínio `bounce.` seu, por exemplo); precisa ser o seu domínio ou um
-  subdomínio dele, e a comparação é exata. O domínio de um serviço compartilhado (`amazonses.com`)
-  nunca alinha com o seu, então o MailVigil o recusa em vez de guardar uma linha que nunca casa.
-  Quando uma linha não é reconhecida, o resumo lista os domínios SPF que passaram sob o seu domínio
-  nela. O SPF diz quais servidores podem enviar por aquele nome, então, quando o registro dele
-  inclui um provedor compartilhado, todo cliente desse provedor passa também: use `[spf]` para um
-  nome cujo registro lista só servidores que você controla e, fora disso, prefira um seletor DKIM.
-- **`[ips]` dá nome a um remetente por faixa de endereços** (um bloco CIDR ou um endereço, IPv4 ou
-  IPv6) e só vale num registro que também passou no DKIM ou no SPF sob o seu domínio: o endereço diz
-  quem conectou, não que o e-mail é seu. Use para servidores só seus; uma faixa de hospedagem
-  compartilhada daria nome a todos os clientes dela. Uma faixa mais larga que `/16` (IPv4) ou `/32`
-  (IPv6) é recusada. Vence a faixa mais estreita.
-- **Ponha entre aspas as chaves de `[spf]` e `[ips]`.** Elas têm pontos, barras ou dois-pontos, que
-  o TOML lê como tabelas aninhadas ou recusa.
-- **A ordem é seletor, depois domínio SPF, depois faixa de endereços.** O primeiro que valer dá
-  nome ao remetente; um seletor que falhou ou é estrangeiro não impede o domínio SPF ou a faixa de
-  dar o nome.
-- **O arquivo é estrito.** Uma chave desconhecida (`domian`), um seletor repetido ou um caractere de
-  controle num nome é um erro com motivo, nunca um palpite silencioso, porque um erro de digitação
-  mudaria a resposta.
-
-`mailvigil summary --config ARQUIVO` lê o arquivo. Sem `--config`, o comando lê o `mailvigil.toml`
-da pasta atual, se houver; sem arquivo e sem `--domain`, ele pede um deles.
-
-O mesmo arquivo pode trazer também os dados da caixa de correio do `mailvigil fetch`, numa tabela
-`[fetch]` (veja [Fetch](#fetch)); a senha nunca é uma das chaves.
-
-### Vários domínios
-
-Um arquivo pode cuidar de vários domínios: uma lista de tabelas, `[[domains]]`, cada uma com os seus
-próprios mapas de identidade. O arquivo é de uma forma ou da outra, nunca uma mistura: com
-`[[domains]]`, o `domain`, o `[senders]`, o `[spf]` e o `[ips]` do nível de cima são recusados. O
-`[fetch]` continua no nível de cima.
-
-```toml
-[[domains]]
-domain = "example.com"
-
-[domains.senders]
-newsletter = "Example Mailer (newsletters)"
-
-[domains.spf]
-"bounce.example.com" = "Example Relay (SPF only)"
-
-[[domains]]
-domain = "example.org"
-
-[domains.senders]
-shop = "Example Shop (receipts)"
-```
-
-- **Cada domínio guarda os seus mapas.** Um seletor, um domínio SPF ou uma faixa de endereços nomeia
-  um remetente para o domínio sob o qual foi escrito e para nenhum outro; uma chave do `[spf]` tem
-  de estar dentro do próprio domínio.
-- **O `--domain` escolhe, não acrescenta.** Sem ele, a execução cobre todos os domínios do arquivo.
-  Com um ou mais valores de `--domain` (repita a opção), cobre só esses, na ordem do arquivo, e um
-  valor que não está no arquivo é recusado. Sem arquivo, cada `--domain` é um domínio com mapas
-  vazios, como para um domínio só.
-- **Os relatórios são lidos uma vez**, seja qual for o número de domínios, e cada relatório vai para
-  o domínio a que pertence. Um domínio que ainda não tem relatório fica `too early`; a execução só é
-  recusada quando nenhum domínio tem relatório.
-- **No máximo 50 domínios**, e o mesmo domínio duas vezes (até como `bücher.example` e a forma
-  `xn--`) é duplicata e é recusado.
-- **O `summary` e o `verdict` imprimem um bloco por domínio**, separados por uma linha de traços; o
-  `verdict` termina com uma linha que conta as respostas. Não existe resposta combinada, porque uma
-  para uma mistura de domínios não diria nada sobre nenhum deles.
-
-Um domínio internacionalizado pode ser escrito como se lê: `bücher.example` em `domain`, em
-`--domain` ou como chave do `[spf]` vira `xn--bcher-kva.example`, a forma que os relatórios trazem, e
-é essa que é impressa. A conversão é o codec `idna` da biblioteca padrão (IDNA 2003), então um nome
-que ele mudaria (`faß.example` viraria `fass.example`), que não é válido ou que usa um caractere mais
-novo que o Unicode 3.2 é recusado, com o conselho de escrever a forma `xn--`, que é sempre aceita.
 
 ## Começando
 
@@ -504,6 +399,111 @@ Se você quer os acentos num pipe, grave a página.
 
 Os números mantêm o ponto decimal nos dois idiomas, o `--json` não tem idioma (seus identificadores
 não mudam), o `--help` continua em inglês, e nem o idioma nem o `--json` alteram um código de saída.
+
+## Configuração
+
+O MailVigil dá nome a um remetente a partir do que os relatórios dizem (um seletor DKIM, um domínio
+SPF ou o endereço de onde veio), usando mapas que você escreve. O arquivo é TOML, e os nomes abaixo
+são inventados:
+
+```toml
+domain = "example.com"
+
+[senders]
+newsletter = "Example Mailer (newsletters)"
+mailbox = "Example Mail (staff mailboxes)"
+"k1.v2" = "Example Campaigns"
+
+[spf]
+"bounce.example.com" = "Example Relay (SPF only)"
+
+[ips]
+"192.0.2.0/24" = "Example Office (own mail server)"
+```
+
+- **Comece com o `[senders]` vazio** e preencha a partir do que o primeiro resumo mostrar como
+  desconhecido.
+- **Um seletor precisa identificar um único serviço.** Nomes como `default` são compartilhados por
+  serviços sem relação, então o MailVigil não traz tabela embutida e mostra um remetente fora da
+  lista como desconhecido.
+- **Um seletor com ponto vai entre aspas** (`"k1.v2"`). Sem elas, o TOML lê `k1.v2` como uma tabela
+  aninhada e o MailVigil recusa o arquivo.
+- **Um seletor sozinho não é confiável.** Ele dá nome a um serviço só quando há uma assinatura DKIM
+  válida sob o seu domínio ou um subdomínio dele; o mesmo seletor sob outro domínio é apontado
+  como domínio estrangeiro.
+- **`[spf]` dá nome a um remetente que se autentica só por SPF.** A chave é o domínio que o relatório
+  mostra no SPF (um subdomínio `bounce.` seu, por exemplo); precisa ser o seu domínio ou um
+  subdomínio dele, e a comparação é exata. O domínio de um serviço compartilhado (`amazonses.com`)
+  nunca alinha com o seu, então o MailVigil o recusa em vez de guardar uma linha que nunca casa.
+  Quando uma linha não é reconhecida, o resumo lista os domínios SPF que passaram sob o seu domínio
+  nela. O SPF diz quais servidores podem enviar por aquele nome, então, quando o registro dele
+  inclui um provedor compartilhado, todo cliente desse provedor passa também: use `[spf]` para um
+  nome cujo registro lista só servidores que você controla e, fora disso, prefira um seletor DKIM.
+- **`[ips]` dá nome a um remetente por faixa de endereços** (um bloco CIDR ou um endereço, IPv4 ou
+  IPv6) e só vale num registro que também passou no DKIM ou no SPF sob o seu domínio: o endereço diz
+  quem conectou, não que o e-mail é seu. Use para servidores só seus; uma faixa de hospedagem
+  compartilhada daria nome a todos os clientes dela. Uma faixa mais larga que `/16` (IPv4) ou `/32`
+  (IPv6) é recusada. Vence a faixa mais estreita.
+- **Ponha entre aspas as chaves de `[spf]` e `[ips]`.** Elas têm pontos, barras ou dois-pontos, que
+  o TOML lê como tabelas aninhadas ou recusa.
+- **A ordem é seletor, depois domínio SPF, depois faixa de endereços.** O primeiro que valer dá
+  nome ao remetente; um seletor que falhou ou é estrangeiro não impede o domínio SPF ou a faixa de
+  dar o nome.
+- **O arquivo é estrito.** Uma chave desconhecida (`domian`), um seletor repetido ou um caractere de
+  controle num nome é um erro com motivo, nunca um palpite silencioso, porque um erro de digitação
+  mudaria a resposta.
+
+`mailvigil summary --config ARQUIVO` lê o arquivo. Sem `--config`, o comando lê o `mailvigil.toml`
+da pasta atual, se houver; sem arquivo e sem `--domain`, ele pede um deles.
+
+O mesmo arquivo pode trazer também os dados da caixa de correio do `mailvigil fetch`, numa tabela
+`[fetch]` (veja [Fetch](#fetch)); a senha nunca é uma das chaves.
+
+### Vários domínios
+
+Um arquivo pode cuidar de vários domínios: uma lista de tabelas, `[[domains]]`, cada uma com os seus
+próprios mapas de identidade. O arquivo é de uma forma ou da outra, nunca uma mistura: com
+`[[domains]]`, o `domain`, o `[senders]`, o `[spf]` e o `[ips]` do nível de cima são recusados. O
+`[fetch]` continua no nível de cima.
+
+```toml
+[[domains]]
+domain = "example.com"
+
+[domains.senders]
+newsletter = "Example Mailer (newsletters)"
+
+[domains.spf]
+"bounce.example.com" = "Example Relay (SPF only)"
+
+[[domains]]
+domain = "example.org"
+
+[domains.senders]
+shop = "Example Shop (receipts)"
+```
+
+- **Cada domínio guarda os seus mapas.** Um seletor, um domínio SPF ou uma faixa de endereços nomeia
+  um remetente para o domínio sob o qual foi escrito e para nenhum outro; uma chave do `[spf]` tem
+  de estar dentro do próprio domínio.
+- **O `--domain` escolhe, não acrescenta.** Sem ele, a execução cobre todos os domínios do arquivo.
+  Com um ou mais valores de `--domain` (repita a opção), cobre só esses, na ordem do arquivo, e um
+  valor que não está no arquivo é recusado. Sem arquivo, cada `--domain` é um domínio com mapas
+  vazios, como para um domínio só.
+- **Os relatórios são lidos uma vez**, seja qual for o número de domínios, e cada relatório vai para
+  o domínio a que pertence. Um domínio que ainda não tem relatório fica `too early`; a execução só é
+  recusada quando nenhum domínio tem relatório.
+- **No máximo 50 domínios**, e o mesmo domínio duas vezes (até como `bücher.example` e a forma
+  `xn--`) é duplicata e é recusado.
+- **O `summary` e o `verdict` imprimem um bloco por domínio**, separados por uma linha de traços; o
+  `verdict` termina com uma linha que conta as respostas. Não existe resposta combinada, porque uma
+  para uma mistura de domínios não diria nada sobre nenhum deles.
+
+Um domínio internacionalizado pode ser escrito como se lê: `bücher.example` em `domain`, em
+`--domain` ou como chave do `[spf]` vira `xn--bcher-kva.example`, a forma que os relatórios trazem, e
+é essa que é impressa. A conversão é o codec `idna` da biblioteca padrão (IDNA 2003), então um nome
+que ele mudaria (`faß.example` viraria `fass.example`), que não é válido ou que usa um caractere mais
+novo que o Unicode 3.2 é recusado, com o conselho de escrever a forma `xn--`, que é sempre aceita.
 
 ## MailVigil e outras ferramentas
 
