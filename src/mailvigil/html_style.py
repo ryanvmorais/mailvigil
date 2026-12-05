@@ -1,7 +1,7 @@
 """
 The look of the HTML report: the palette as data and the stylesheet built from it (spec 008).
 
-The colours come from the mockup approved for the report (a slate palette). They are kept
+The colours come from the design chosen for the report (a slate palette, spec 008). They are kept
 as two dicts, light and dark, so the stylesheet states each one once and a test can measure the
 contrast of every pair that matters (4.5:1 for text, 3:1 for a graphic that carries meaning,
 RF-07) instead of trusting the eye. The dark palette applies by ``prefers-color-scheme`` alone,
@@ -137,8 +137,9 @@ DECORATIVE: Final = ("line", "bad-line", "grid")
 # The stylesheet
 # ---------------------------------------------------------------------------
 
-# Only the rules of the layouts the maintainer approved: the verdict banner, the meters of board B,
-# the stacked bar of board C and the columns of timeline T1. Colours are always ``var(--token)``.
+# Only the rules of the chosen layouts (spec 008, "Interface record"): the verdict banner, the
+# meters of board B, the stacked bar of board C and the columns of timeline T1. Colours are always
+# ``var(--token)``.
 _RULES: Final = """
 *{box-sizing:border-box}
 body{margin:0;background:var(--page);color:var(--fg);font:16px/1.5 system-ui,"Segoe UI",Roboto,sans-serif}
@@ -250,7 +251,7 @@ code{font:14px ui-monospace,SFMono-Regular,Consolas,monospace}
 .quiet{background:transparent}
 .quiet p{color:var(--muted);font-size:14px}
 footer{color:var(--muted);font-size:12px;text-align:center;padding-top:8px}
-"""  # noqa: E501  (one rule per line, as in the approved mockup)
+"""  # noqa: E501  (one rule per line, as in the chosen design)
 
 # On paper the light palette wins even when the system is dark, the fills keep their colour, and a
 # card is never split between two pages.

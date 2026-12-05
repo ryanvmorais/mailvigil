@@ -59,7 +59,7 @@ test that feeds it the attack.
 
 ## Personas
 
-- As the **maintainer** (and any domain owner), I want to export a mail folder from my client and
+- As a **domain owner,** I want to export a mail folder from my client and
   point the tool at the file, so that I do not save hundreds of attachments by hand.
 - As a **user who exports a whole mailbox,** I want the tool to find the reports among the
   thousands of unrelated messages and say nothing about the rest, so that the output is about my
@@ -263,8 +263,8 @@ test that feeds it the attack.
 - **Given** the Python floor `3.12` and the CI matrix (3.12 and the newest stable)
   **When** the layer is written
   **Then** it uses nothing newer and passes on both. The tests build `.eml` and `.mbox` content as
-  bytes in the test and do not depend on the platform's line endings (the maintainer develops on
-  Windows and the CI runs on Linux).
+  bytes in the test and do not depend on the platform's line endings (the CI runs on Linux and on
+  Windows).
 
 ### RNF-06 — Synthetic fixtures only
 

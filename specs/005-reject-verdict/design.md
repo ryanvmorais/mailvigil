@@ -294,8 +294,8 @@ copying a checklist from a vendor guide.
 **Why.** The product promise is an answer with a reason (specs README). A score cannot say which
 rule produced it, and two near-equal scores would look the same to the owner. Five rules fit one
 screen, can each be disputed on its own, and can each be unit-tested at the boundary.
-**Trade-off.** Five thresholds are five arguments; they are constants in one place, and the
-maintainer will check them against real reports before `1.0.0` (Risk 1). (RF-01, RF-02)
+**Trade-off.** Five thresholds are five arguments; they are constants in one place, so changing
+one is a constant and its tests (Risk 1). (RF-01, RF-02)
 
 ### ADR-2 — `not ready` beats `too early`
 
@@ -413,10 +413,9 @@ block. (RF-09)
 
 ## Risks
 
-1. **The thresholds are a first proposal.** Before `1.0.0` they are checked against the maintainer's
-   own reports (never committed): does 28 days with 80% coverage match how reporters actually
-   behave, and does 0.5% fit a real domain. If not, the change is four constants and their tests.
-   The maintainer's own `reject` date (23/11) is a natural test.
+1. **The thresholds are a first proposal.** They come from operational advice, not from a measured
+   sample of domains: 28 days with 80% coverage may not match how every reporter behaves, and 0.5%
+   may not fit every domain. If one does not, the change is a constant and its tests.
 2. **Rule 5 can pass while a forgotten service sits under 0.5%.** A `ready` verdict lists the
    unrecognized failing sources, so the owner sees them before deciding (ADR-3).
 3. **`ready` can be over-trusted.** It is a statement about the reports given, not about the

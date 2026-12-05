@@ -247,7 +247,7 @@ as two senders and would split a sender's volume in the summary. The module is i
 library and handles IPv4 and IPv6.
 
 **Learn:** `ip_address()` and its `ValueError`, `str()` of the result as the canonical form,
-`is_private` and the other classification properties (useful later, in the summary).
+`is_private` and the other classification properties.
 
 **Docs:** [ipaddress](https://docs.python.org/3/library/ipaddress.html)
 
@@ -489,7 +489,7 @@ hands anything back.
 | `json` | `render_json.py` turns the frozen summary, verdict and fetch outcome into a `dict` and `json.dumps` writes it with `ensure_ascii=True` (so no console encoding can corrupt it) and `allow_nan=False`. The key order is the order the dict is built in, and it is part of the contract documented in `docs/json-schema.md` (spec 006) |
 | message catalog | `messages/` holds every sentence as frozen dataclasses, one `Messages` per language (`ENGLISH`, `PORTUGUESE`, and `PORTUGUESE_ASCII`, the same without accents, for a stream that cannot be trusted with them); the renderers take it as a last parameter and read every sentence from it. `Plural` stores the whole phrase for 1 and for any other count, so Portuguese agreement needs no rule. Tests check that both languages have the same fields and placeholders (ADR-3 and ADR-4 of spec 006) |
 | `unicodedata` | drops control, format and line-separator characters from every text of a report, by Unicode category (ADR-6 of spec 002); `messages/fold.py` decomposes the Portuguese catalog (NFD) and drops the combining marks, which is how `PORTUGUESE_ASCII` is derived from the accented text (ADR-9 of spec 006) |
-| `dataclasses`, `enum.StrEnum` | the immutable report model (`frozen=True, slots=True`), the refusal reasons and the verdict's answers, which are plain strings a later spec can translate |
+| `dataclasses`, `enum.StrEnum` | the immutable report model (`frozen=True, slots=True`), the refusal reasons and the verdict's answers, which are plain strings the message catalog translates |
 | `enum.IntEnum` | `RuleId`, the number of each verdict rule (1 to 5): it sorts and prints as the number the table shows |
 | integer thresholds | the verdict compares whole numbers only: rule 5 is `MAX_UNRECOGNIZED_PER_MILLE = 5` (0.5%), per mille so no float decides a verdict (ADR-4 of spec 005) |
 | `io.BytesIO`, `bytearray` | an attachment taken out of a message is opened as `BytesIO` by the same zip and gzip code that opens a file; an mbox message is gathered in a `bytearray` that stops growing past the cap, so a mailbox with no separator never fills memory (ADR-3 and ADR-6 of spec 007) |

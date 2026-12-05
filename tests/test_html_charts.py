@@ -192,7 +192,7 @@ _BOTH = pytest.mark.parametrize("messages", [ENGLISH, PORTUGUESE], ids=["en", "p
 @pytest.mark.parametrize(
     ("rule", "expected"),
     [
-        # The numbers of the approved mockup.
+        # The numbers of board B in spec 008.
         (make_rule(RuleId.PERIOD, 29), (1000, 965)),
         (make_rule(RuleId.UNRECOGNIZED_FAILURES, 48, 7323, passed=False), (655, 500)),
         (make_rule(RuleId.COVERAGE, 29, 29), (1000, 800)),

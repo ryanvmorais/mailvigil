@@ -68,7 +68,7 @@ every defense has a test that feeds it the attack.
 
 ## Personas
 
-- As the **maintainer** (and any domain owner), I want to run one command each week and then ask for
+- As a **domain owner,** I want to run one command each week and then ask for
   the verdict, so that "is it safe to move to `reject`?" is answered from the latest reports.
 - As a **cautious user,** I want to know before I run it that the tool cannot delete my mail, cannot
   leak my password and cannot be tricked into a plain-text connection.

@@ -10,8 +10,8 @@ body:
       value: |
         Thanks for reporting. A vulnerability in MailVigil itself (for example a crafted report
         that crashes or abuses it) is **not** a public issue: report it privately through
-        GitHub's private vulnerability reporting on the Security tab. A wrong verdict or a wrong
-        classification of a report is a normal bug.
+        GitHub's private vulnerability reporting on the Security and quality tab. A wrong verdict
+        or a wrong classification of a report is a normal bug.
 
         **Never paste a real DMARC report.** It carries IP addresses and domains. Reduce it to a
         small synthetic one that still shows the problem.

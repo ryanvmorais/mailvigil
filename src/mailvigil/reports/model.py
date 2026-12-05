@@ -2,7 +2,8 @@
 The immutable record model of a DMARC aggregate report.
 
 The model keeps what the report said, not what it means: the evaluated results stay raw strings, and
-turning them into ``ok`` / ``fragile`` / ``failing`` or into a sender name belongs to later specs.
+turning them into ``ok`` / ``fragile`` / ``failing`` or into a sender name belongs to ``senders.py``
+and ``summary.py``.
 Every type is a frozen dataclass and every collection is a tuple. Text fields are already sanitized
 by the parser, so any caller may print them.
 """

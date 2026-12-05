@@ -188,21 +188,20 @@ command, then the close. The computation (`summary.py`) never imports `render` (
   (`test_explicit_missing_config_is_refused_without_trying_the_default`); no reports kept
   (`test_every_file_refused_prints_the_skipped_counts`, `test_all_reports_of_another_domain_print_the_filtered_count`);
   escape sequence in a skipped name (`test_a_skipped_file_name_with_an_escape_sequence_is_shown_cleaned`)
-- [x] Validate the layout by hand: run `mailvigil summary` against the maintainer's own reports
-  (outside the repository, never committed or pasted into a spec, issue or PR) and record only
-  whether the output reads well and what was changed in `render.py` as a result. — Risk 1 of the
-  design. Done on 2026-10-28 with invented reports instead (the maintainer had lost the real ones):
-  nine files outside the repository, with two reporters per format, a policy change, a gap day, a
-  duplicate, a report of another domain, a malformed file, an unsafe one and 14 small sources.
-  Three things read badly and were changed, tests first: (1) the label column was capped at 30, so
-  `198.51.100.99 (failing signature)` lost its address; the cap is now 35, the longest IPv4 address
-  with the longest kind; (2) every unrecognized failing source opened with the same line,
-  `! unrecognized`, before the address; it now opens with the address and the second line starts at
-  the messages (foreign domain and failing signature keep their kind line); (3) a folder holding
-  files that do not follow the provider naming got "No .xml, .gz or .zip file was found", which
-  was untrue; the message now says that a folder is searched only for `provider!domain!begin!end.zip`
-  names and that a file named directly is read whatever its name. The requirements example and
-  ADR-6 follow. Everything else read well
+- [x] Validate the layout by hand: run `mailvigil summary` against reports kept outside the
+  repository (never committed or pasted into a spec, issue or PR) and record only whether the output
+  reads well and what was changed in `render.py` as a result. — Risk 1 of the design. Done on
+  2026-10-28 with invented reports: nine files outside the repository, with two reporters per
+  format, a policy change, a gap day, a duplicate, a report of another domain, a malformed file, an
+  unsafe one and 14 small sources. Three things read badly and were changed, tests first: (1) the
+  label column was capped at 30, so `198.51.100.99 (failing signature)` lost its address; the cap is
+  now 35, the longest IPv4 address with the longest kind; (2) every unrecognized failing source
+  opened with the same line, `! unrecognized`, before the address; it now opens with the address and
+  the second line starts at the messages (foreign domain and failing signature keep their kind
+  line); (3) a folder holding files that do not follow the provider naming got "No .xml, .gz or .zip
+  file was found", which was untrue; the message now says that a folder is searched only for
+  `provider!domain!begin!end.zip` names and that a file named directly is read whatever its name.
+  The requirements example and ADR-6 follow. Everything else read well
 - [x] Zero-dependency guard: `uv build`, then check the wheel metadata has no `Requires-Dist` and
   holds `summary.py` and `render.py`, importable from the built wheel, and that
   `uv run mailvigil summary` runs from it. — RNF-01. Result on 2026-10-28: the wheel has no
