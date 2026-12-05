@@ -58,6 +58,12 @@ _CHECK: Final = "M5 12.5l4.5 4.5L19 7.5"
 _CROSS: Final = "M6 6l12 12M18 6L6 18"
 _TRIANGLE: Final = "M5 0L10 9H0Z"
 
+# What a screen reader hears between a rule's name and its result, hidden from the eye (``.sr``).
+# The two sit side by side in a flex row with nothing between them, so a reader joined them into
+# one word ("period coveredPASS"). The browser drops a plain space there, and the trailing space of
+# ": " as well, so the space is a no-break one, which it keeps.
+_SPOKEN_PAUSE: Final = ":\u00a0"
+
 # ---------------------------------------------------------------------------
 # Numbers as text
 # ---------------------------------------------------------------------------
@@ -237,7 +243,7 @@ def meter(rule: Rule, messages: Messages) -> Safe:
     needed = _needed_phrase(rule, messages)
     head = el(
         "div",
-        el("span", text(name), class_="rname"),
+        el("span", text(name), el("span", text(_SPOKEN_PAUSE), class_="sr"), class_="rname"),
         el("span", _icon(rule.passed), text(_result_word(rule, messages)), class_="rstate"),
         class_="mhead",
     )

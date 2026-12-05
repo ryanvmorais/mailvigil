@@ -34,6 +34,7 @@ from mailvigil.html_charts import (
     stacked_bar,
     timeline,
 )
+from mailvigil.htmlkit import finish
 from mailvigil.messages import ENGLISH, PORTUGUESE, Messages
 from mailvigil.messages.fold import fold_text
 from mailvigil.render import format_share
@@ -261,8 +262,12 @@ def test_no_column_holds_less_than_a_day() -> None:
 _CHECK = "M5 12.5l4.5 4.5L19 7.5"
 _CROSS = "M6 6l12 12M18 6L6 18"
 
-# Every rule, passing and failing: the texts in the order the reader meets them (the name, the
-# result, the measure, the limit and what is missing) and the widths of the fill and of the mark.
+# What a screen reader hears between the name and the result: hidden from the eye, and with a
+# no-break space, the one a browser keeps after the colon.
+_PAUSE = ":\u00a0"
+
+# Every rule, passing and failing: the texts the eye meets, in order (the name, the result, the
+# measure, the limit and what is missing), and the widths of the fill and of the mark.
 _METERS = [
     pytest.param(rule, texts, styles, id=f"{rule.id}-{'pass' if rule.passed else 'fail'}")
     for rule, texts, styles in (
@@ -343,7 +348,7 @@ def test_a_meter_says_the_rule_the_result_the_measure_and_the_limit(
     rule: Rule, texts: list[str], styles: tuple[str, str]
 ) -> None:
     root = tree(meter(rule, ENGLISH))
-    assert root.texts == texts
+    assert root.texts == [texts[0], _PAUSE, *texts[1:]]
     name, _result, measured, needed = texts[:4]
     track = root.one(css="track")
     assert track.attrs["role"] == "img"
@@ -376,6 +381,7 @@ def test_a_meter_is_made_of_a_head_a_track_and_a_foot() -> None:
         ("li", "meter fail"),
         ("div", "mhead"),
         ("span", "rname"),
+        ("span", "sr"),
         ("span", "rstate"),
         ("svg", ""),
         ("path", ""),
@@ -392,7 +398,7 @@ def test_a_meter_is_made_of_a_head_a_track_and_a_foot() -> None:
 
 def test_a_limit_of_nothing_is_only_a_prohibition_for_a_rule_that_must_stay_below_it() -> None:
     texts = tree(meter(make_rule(RuleId.PERIOD, 5, needed=0), ENGLISH)).texts
-    assert texts == ["period covered", "pass", "5 days", "at least 0 needed"]
+    assert texts == ["period covered", _PAUSE, "pass", "5 days", "at least 0 needed"]
 
 
 def test_the_share_of_rule_five_is_the_one_of_the_text_format() -> None:
@@ -403,12 +409,27 @@ def test_the_share_of_rule_five_is_the_one_of_the_text_format() -> None:
 
 @_BOTH
 def test_a_meter_is_a_list_item_with_ascii_markup(messages: Messages) -> None:
-    """The markup is ASCII; the only other characters are the accents, which ``page`` escapes."""
+    """ASCII but for the accents and the no-break space of the pause, which ``page`` escapes."""
     for rule_id in RuleId:
         markup = meter(make_rule(rule_id, 1, 10), messages)
         assert markup.startswith("<li ")
         assert markup.endswith("</li>")
-        assert fold_text(markup).isascii()
+        assert fold_text(markup).replace(_PAUSE, ":").isascii()
+
+
+@_BOTH
+def test_a_screen_reader_hears_a_pause_between_the_rule_and_its_result(messages: Messages) -> None:
+    """Side by side in a flex row, the name and the result were read as one word ("coveredPASS")."""
+    for rule_id in RuleId:
+        root = tree(meter(make_rule(rule_id, 1, 10), messages))
+        name = root.one(css="rname")
+        (pause,) = name.kids
+        assert (pause.tag, pause.css, pause.text) == ("span", "sr", _PAUSE)
+        # The pause closes the name, so nothing comes between it and the result.
+        assert name.content[-1] is pause
+        assert name.texts == [messages.verdict.rule_names[rule_id], _PAUSE]
+    # The page writes the space as a reference, so it stays ASCII (ADR-7).
+    assert '<span class="sr">:&#160;</span>' in finish(meter(make_rule(RuleId.PERIOD, 1), ENGLISH))
 
 
 def test_the_portuguese_meter_speaks_portuguese() -> None:
