@@ -78,7 +78,7 @@ def identify(*blocks: DkimResult) -> Identification:
 
 
 def test_the_outcomes_are_exactly_the_four_stable_keys() -> None:
-    """The outcomes are the stable keys later specs translate, so each value is pinned."""
+    """The outcomes are the stable keys the message catalog translates, so each value is pinned."""
     assert issubclass(Outcome, StrEnum)
     assert {member.name: member.value for member in Outcome} == {
         "KNOWN": "known",
