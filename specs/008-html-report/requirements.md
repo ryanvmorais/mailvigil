@@ -19,8 +19,8 @@ mail platform, to a manager who has to approve the move to `p=reject`, or to the
 weeks. A table of 80 columns pasted into a chat loses its shape, and a JSON document is not read by
 the people who decide.
 
-The roadmap already holds the answer to "why not a dashboard": a server is a non-goal (see
-[the permanent non-goals](../README.md#permanent-non-goals)). What fits the product is **one HTML
+The roadmap already holds the answer to "why not a dashboard": a server is out of scope (see
+[Out of scope](../README.md#out-of-scope)). What fits the product is **one HTML
 file** written to disk: the verdict first, each rule against its limit, the mix of messages and a
 timeline of the days covered, openable by double click, attachable to an e-mail, archivable next to
 the reports it came from. No server, no script, no network, no file besides itself.
@@ -51,7 +51,7 @@ design is approved.
 
 ## Non-goals
 
-- A server, a live page, auto-refresh, or anything that polls (permanent non-goal).
+- A server, a live page, auto-refresh, or anything that polls (out of scope for the product).
 - JavaScript of any kind, including to sort tables, toggle sections or draw the charts: the charts
   are inline SVG written by Python.
 - Printing layouts as a product (a `@media print` rule that keeps the page legible is enough, a PDF
@@ -61,7 +61,7 @@ design is approved.
 - A theme switch or user-chosen colors: dark mode follows the system and nothing else.
 - Embedding the raw reports, or links to the files they came from.
 - A second judgment: the page shows the `Verdict` of 005 and never recomputes a rule.
-- Sending the file anywhere (permanent non-goal).
+- Sending the file anywhere (out of scope for the product).
 
 ## Personas
 
@@ -368,7 +368,7 @@ design is approved.
 
 ## Resolved decisions
 
-1. **One static file, no script, no network** (the roadmap line and the permanent non-goals).
+1. **One static file, no script, no network** (the roadmap line and the product's out-of-scope list).
 2. **The interface was decided from drawn alternatives on 2026-10-28:** the verdict first, each rule
    as a meter against its limit (alternative B), the stacked bar of the message mix (from C), a
    slate visual language, a timeline drawn from the reports' own dates in inline SVG. The choice is

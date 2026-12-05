@@ -83,12 +83,12 @@ for the XML ceiling (ADR-8) and for `--recursive` (ADR-9). The sender by SPF dom
 and `fetch --json` (#75, specs 003 and 009) are built and shipped in 1.3.0, and the size of the HTML
 page and the JSON top-N (`--top N`, #71, specs 006 and 008) in 1.4.0. A bug fix, a refactor, a test or a documentation change gets no spec at all.
 
-## Permanent non-goals
+## Out of scope
 
-These are decisions, not a backlog. Each one has a reason that the product depends on, so reopening
-one means writing a spec that answers the reason, not adding a flag.
+MailVigil does not do the following. Each row says why the product is built without it and what to
+use instead.
 
-| Not doing | Why | Instead |
+| Does not | Why | Instead |
 |---|---|---|
 | **Indexing reports in Elasticsearch, Splunk or Kibana** | It is the ground of `parsedmarc`, and the product is the opposite: one question, answered offline. Indexing needs a running store, a network and credentials, and the value lives in the dashboards, not in an answer. | `--json` is a stable document (`docs/json-schema.md`): pipe it into whatever you already run. |
 | **A web dashboard served by MailVigil** | A server breaks "nothing to run but the tool" and turns hostile text from reports (organization names, domains, selectors, IPs) into a web attack surface: escaping, sessions, exposure to a network. Dashboards are also what the competitors already do. | Spec 008: one static HTML file, no script, opened from disk. |
