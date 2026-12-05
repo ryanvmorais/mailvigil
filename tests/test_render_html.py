@@ -307,7 +307,10 @@ def test_the_five_rules_are_in_two_groups() -> None:
         "Is there enough evidence?",
         "Is anything wrong?",
     ]
-    named = [[node.text for node in part.every(css="rname")] for part in parts if part.tag == "ul"]
+    # The first text of a name is the one on screen; the pause after it is for a screen reader.
+    named = [
+        [node.texts[0] for node in part.every(css="rname")] for part in parts if part.tag == "ul"
+    ]
     assert named == [
         ["period covered", "days with a report", "messages seen"],
         ["recognized failures", "unrecognized failures"],

@@ -345,6 +345,31 @@ standard output (RF-01).
   that does not list them all, and the full list is one command away. The look of the page is not
   public contract (`docs/stability.md`), so the default needs no new `schema_version` or major.
 
+### ADR-13 — High contrast, a spoken pause, no orphans and one text scale (amendment of 2026-12-05)
+
+- **Decision:** four rules in `html_style.py`, one span in `html_charts.py`.
+  - Under `@media (forced-colors:active)` the meter tracks, the stacked bar and the legend and
+    tick-key swatches get `forced-color-adjust:none`. They are drawn only with backgrounds, which
+    Windows high contrast replaces with the system one.
+  - Each meter's rule name ends in `<span class="sr">:&#160;</span>`: hidden from the eye, so a
+    screen reader no longer reads the name and the result as one word.
+  - `text-wrap:pretty` on titles, paragraphs and list items, and `balance` on the titles below
+    600 px. A paragraph should not end on one word alone on its line.
+  - The text sizes are one scale of five steps: 12, 14, 16, 18 and 34 px. The body goes from 15 to
+    16 px; the section titles and the brand go to 18; the small labels go to 12, or to 14 where
+    they are read as text.
+- **Alternatives:** an SVG for each meter (it keeps its colours, but it is more markup than one
+  media rule); an `aria-label` on the rule card; a plain space or `": "` between the two spans; a
+  scale of seven sizes, the ones the page had.
+- **Why:** high contrast left the meters and the bar empty, so the page lost the graphics that
+  carry the answer. A flex row drops a space that is only whitespace between its items, and
+  NVDA read "period coveredPASS". A no-break space survives and changes no pixel. Seven sizes, six of
+  them 1 px apart (12 to 17), were noise rather than hierarchy.
+- **Trade-off:** in high contrast the meters keep the page's colours instead of the user's.
+  Their text and borders still follow the system. `text-wrap` is ignored by an older browser,
+  which then wraps as before. The page is a few pixels taller, and the README screenshots were
+  made again.
+
 ## Interface record
 
 Project decision (2026-10-28): the interface was chosen from three alternative boards drawn with

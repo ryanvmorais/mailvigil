@@ -10,6 +10,12 @@ with no script; printing always uses the light one, so a dark system does not pr
 The rest of the CSS is a constant string. It has no ``url()``, no ``@import`` and no ``<``: the
 page loads nothing (ADR-8) and the text cannot close its own ``style`` element. The hatched
 segment of the charts is a ``fill="url(#hatch)"`` attribute set by the chart, not a rule here.
+
+Two rules are for readers the screen colours do not reach. Windows high contrast replaces every
+background with the system one, and the meters, the stacked bar and the legend swatches are only
+backgrounds, so ``forced-color-adjust:none`` keeps them. ``.sr`` hides a text from the eye and
+leaves it to a screen reader, which would otherwise read a rule's name and result as one word.
+The text sizes are one scale of five steps: 12, 14, 16, 18 and 34 px (ADR-13).
 """
 
 from __future__ import annotations
@@ -136,16 +142,18 @@ DECORATIVE: Final = ("line", "bad-line", "grid")
 # ``var(--token)``.
 _RULES: Final = """
 *{box-sizing:border-box}
-body{margin:0;background:var(--page);color:var(--fg);font:15px/1.5 system-ui,"Segoe UI",Roboto,sans-serif}
+body{margin:0;background:var(--page);color:var(--fg);font:16px/1.5 system-ui,"Segoe UI",Roboto,sans-serif}
 .page{max-width:1040px;margin:0 auto;padding:24px 16px 56px;display:flex;flex-direction:column;gap:16px}
 main{display:flex;flex-direction:column;gap:16px}
 .top{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:8px 24px}
-.brand{display:flex;align-items:center;gap:8px;font-weight:700;font-size:17px}
+.brand{display:flex;align-items:center;gap:8px;font-weight:700;font-size:18px}
 .brand svg{flex:none;color:var(--accent)}
 .meta{margin:0;color:var(--muted);font-size:14px}
 .card{background:var(--card);border:1px solid var(--line);border-radius:8px;padding:20px;min-width:0}
 h1,h2,h3,p{margin:0}
-h2{font-size:17px;margin-bottom:12px}
+h1,h2,h3,p,li{text-wrap:pretty}
+@media (max-width:600px){h1,h2{text-wrap:balance}}
+h2{font-size:18px;margin-bottom:12px}
 .sub{color:var(--muted);font-size:14px;margin:0 0 12px}
 .note{color:var(--muted);font-size:14px;margin-top:10px}
 .verdict{display:flex;flex-wrap:wrap;gap:16px 24px;align-items:flex-start;background:var(--bad-bg);border:1px solid var(--bad-line);border-radius:8px;padding:24px;color:var(--fg)}
@@ -155,33 +163,34 @@ h2{font-size:17px;margin-bottom:12px}
 .ready .vmark{background:var(--ok)}
 .early .vmark{background:var(--warn)}
 .vbody{flex:1 1 320px;min-width:0;display:flex;flex-direction:column;gap:6px}
-.eyebrow{font-size:13px;font-weight:700;color:var(--muted)}
+.eyebrow{font-size:14px;font-weight:700;color:var(--muted)}
 .verdict h1{font-size:34px;line-height:1.15;color:var(--bad)}
 .ready h1{color:var(--ok)}
 .early h1{color:var(--warn)}
 .why{font-size:16px}
 .why::first-letter{text-transform:uppercase}
-.next{font-size:15px;color:var(--muted)}
+.next{font-size:16px;color:var(--muted)}
 .policy{flex:none;margin:0;display:flex;gap:16px;background:var(--card);border:1px solid var(--line);border-radius:8px;padding:10px 14px}
 .policy div{display:flex;flex-direction:column}
 .policy dt{font-size:12px;color:var(--muted)}
 .policy dd{margin:0;font-weight:700;font-variant-numeric:tabular-nums}
-.grp{font-size:13px;font-weight:700;letter-spacing:.04em;text-transform:uppercase;color:var(--muted);margin:20px 0 8px}
+.grp{font-size:12px;font-weight:700;letter-spacing:.04em;text-transform:uppercase;color:var(--muted);margin:20px 0 8px}
 .grp:first-of-type{margin-top:0}
 .meters{list-style:none;margin:0;padding:0;display:grid;grid-template-columns:repeat(auto-fit,minmax(300px,1fr));gap:12px}
 .meter{border:1px solid var(--line);border-radius:8px;padding:12px 14px;display:flex;flex-direction:column;gap:8px}
 .meter.fail{background:var(--bad-bg);border-color:var(--bad-line)}
 .mhead{display:flex;align-items:center;justify-content:space-between;gap:8px}
 .rname{font-weight:600}
-.rstate{display:inline-flex;align-items:center;gap:4px;font-weight:700;font-size:13px;letter-spacing:.04em;text-transform:uppercase;color:var(--ok)}
+.rstate{display:inline-flex;align-items:center;gap:4px;font-weight:700;font-size:12px;letter-spacing:.04em;text-transform:uppercase;color:var(--ok)}
 .fail .rstate{color:var(--bad)}
+.sr{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%);white-space:nowrap}
 .track{position:relative;height:12px;border-radius:999px;background:var(--track)}
 .fill{height:100%;border-radius:999px;background:var(--ok)}
 .fail .fill{background:var(--bad)}
 .tick{position:absolute;top:-4px;bottom:-4px;width:3px;margin-left:-1px;border-radius:2px;background:var(--fg)}
 .mfoot{display:flex;flex-wrap:wrap;justify-content:space-between;gap:2px 12px;font-size:14px;color:var(--muted)}
 .mfoot strong{color:var(--fg);font-variant-numeric:tabular-nums}
-.tickkey{display:flex;align-items:center;gap:6px;font-size:13px;color:var(--muted);margin-top:12px}
+.tickkey{display:flex;align-items:center;gap:6px;font-size:12px;color:var(--muted);margin-top:12px}
 .tickkey i{display:inline-block;width:3px;height:14px;border-radius:2px;background:var(--fg)}
 .stack{display:flex;height:16px;border-radius:999px;overflow:hidden;background:var(--line);gap:2px}
 .stack i{display:block;height:100%}
@@ -193,6 +202,7 @@ h2{font-size:17px;margin-bottom:12px}
 .seg-dkim{background:var(--seg-dkim)}
 .seg-spf{background:repeating-linear-gradient(45deg,var(--seg-spf) 0 3px,var(--card) 3px 5px)}
 .seg-bad{background:var(--seg-bad)}
+@media (forced-colors:active){.track,.stack,.legend b,.tickkey i{forced-color-adjust:none}}
 .cok{background:var(--ok-bg);border:1px solid var(--ok)}
 .ghostsw{background:var(--subtle);border:1px dashed var(--muted)}
 .covsw{background:var(--muted);height:4px !important;margin-top:6px}
@@ -210,7 +220,7 @@ h2{font-size:17px;margin-bottom:12px}
 .bang{fill:var(--bad)}
 .hatch-bg{fill:var(--seg-spf)}
 .hatch-ln{stroke:var(--card);stroke-width:1.5}
-.xl{display:flex;justify-content:space-between;gap:8px;font-size:13px;color:var(--muted);font-variant-numeric:tabular-nums;margin-top:4px}
+.xl{display:flex;justify-content:space-between;gap:8px;font-size:12px;color:var(--muted);font-variant-numeric:tabular-nums;margin-top:4px}
 details.nums{margin-top:12px}
 details.nums summary{cursor:pointer;font-weight:600;font-size:14px;color:var(--accent);padding:6px 0}
 details.nums summary:focus-visible{outline:2px solid var(--accent);outline-offset:2px;border-radius:4px}
@@ -226,7 +236,7 @@ thead th{font-size:12px;letter-spacing:.04em;text-transform:uppercase;color:var(
 tbody th{font-weight:600}
 tfoot th,tfoot td{font-weight:700;border-bottom:0;background:var(--subtle)}
 .n{text-align:right;font-variant-numeric:tabular-nums}
-code{font:13px ui-monospace,SFMono-Regular,Consolas,monospace}
+code{font:14px ui-monospace,SFMono-Regular,Consolas,monospace}
 .chip{display:inline-block;margin-left:6px;padding:1px 8px;border-radius:999px;border:1px solid var(--line);font-size:12px;font-weight:600;color:var(--muted);white-space:nowrap}
 .chip.bad{color:var(--bad);border-color:var(--bad-line);background:var(--bad-bg)}
 .cols{display:flex;flex-wrap:wrap;gap:16px}
@@ -240,7 +250,7 @@ code{font:13px ui-monospace,SFMono-Regular,Consolas,monospace}
 .notes{margin:0;padding-left:20px;display:flex;flex-direction:column;gap:6px}
 .quiet{background:transparent}
 .quiet p{color:var(--muted);font-size:14px}
-footer{color:var(--muted);font-size:13px;text-align:center;padding-top:8px}
+footer{color:var(--muted);font-size:12px;text-align:center;padding-top:8px}
 """  # noqa: E501  (one rule per line, as in the chosen design)
 
 # On paper the light palette wins even when the system is dark, the fills keep their colour, and a

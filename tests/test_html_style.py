@@ -169,10 +169,11 @@ def test_the_print_block_closes_the_sheet_so_it_wins_on_paper() -> None:
     """The dark block has the same weight: the one that comes last is the one that applies."""
     assert re.findall(r"@media[^{]*", STYLESHEET) == [
         "@media (prefers-color-scheme:dark)",
+        "@media (max-width:600px)",
+        "@media (forced-colors:active)",
         "@media print",
     ]
-    _before, _dark, rest = STYLESHEET.split("@media ", 2)
-    _root, *rules = rest.splitlines()
+    _root, *rules = STYLESHEET.split("@media print", 1)[1].splitlines()
     assert rules == [
         ".page{max-width:none;padding:0}",
         ".card,.verdict,.meter,.fails li{break-inside:avoid}",
@@ -204,6 +205,41 @@ def test_a_wide_table_scrolls_inside_its_box() -> None:
 
 def test_the_spf_swatch_is_hatched_not_only_coloured() -> None:
     assert _rule(".seg-spf").startswith("background:repeating-linear-gradient(45deg,")
+
+
+def _media(query: str) -> str:
+    """The one line of a ``@media`` block of the screen, without its query."""
+    (found,) = re.findall(rf"^@media \({re.escape(query)}\)\{{(.*)\}}$", STYLESHEET, re.MULTILINE)
+    return str(found)
+
+
+def test_high_contrast_keeps_the_graphics_that_are_only_a_background() -> None:
+    """Windows high contrast paints every background in the system colour, so these vanished."""
+    assert _media("forced-colors:active") == (
+        ".track,.stack,.legend b,.tickkey i{forced-color-adjust:none}"
+    )
+
+
+def test_titles_and_text_keep_a_last_word_company() -> None:
+    assert _rule("h1,h2,h3,p,li") == "text-wrap:pretty"
+    # On a phone the two largest titles split into lines of about the same length.
+    assert _media("max-width:600px") == "h1,h2{text-wrap:balance}"
+
+
+def test_the_screen_reader_text_is_hidden_from_the_eye_only() -> None:
+    declarations = _rule(".sr").split(";")
+    for kept in ("position:absolute", "width:1px", "height:1px", "overflow:hidden"):
+        assert kept in declarations
+    assert "clip-path:inset(50%)" in declarations
+    # Hidden this way, a screen reader still reads it; these two would hide it from one as well.
+    assert not [d for d in declarations if d.startswith(("display:", "visibility:"))]
+
+
+def test_the_text_sizes_are_one_scale_of_five_steps() -> None:
+    """Sizes 1 px apart told nothing apart (ADR-13): every text is 12, 14, 16, 18 or 34 px."""
+    sizes = re.findall(r"font(?:-size)?:(\d+)px", STYLESHEET)
+    assert sorted({int(size) for size in sizes}) == [12, 14, 16, 18, 34]
+    assert "font:16px/1.5 " in _rule("body")
 
 
 @pytest.mark.parametrize(
