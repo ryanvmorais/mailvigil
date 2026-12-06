@@ -4,7 +4,8 @@
 #             to 3.15 (the newest stable), on Linux and on Windows
 #   package   `uv build`: the metadata renders on PyPI, the wheel has no runtime dependency, and
 #             it installs and runs in a clean environment (the release ships this exact build)
-#   security  pip-audit over uv.lock (known CVEs in the locked graph)
+#   security  pip-audit over uv.lock (known CVEs in the locked graph); fails only on
+#             high, critical or unknown severity (scripts/audit_severity.py)
 #
 # The repository is public, so Actions minutes are free: it runs on pull requests, on every push
 # to main (the merge commit is checked too) and by hand.
@@ -139,4 +140,12 @@ jobs:
       # --no-deps: the export already has the full, locked graph; without it pip-audit would
       # resolve again and audit a set that is not the lock's.
       - name: pip-audit (known CVEs)
-        run: uvx --exclude-newer "7 days" pip-audit --requirement requirements-audit.txt --no-deps --disable-pip
+        run: |
+          uvx --exclude-newer "7 days" pip-audit --requirement requirements-audit.txt \
+            --no-deps --disable-pip --format json --output audit.json || true
+
+      # Only high, critical or unknown severity fails: it is the one that justifies updating before
+      # the 7-day wait. Low and moderate go to the log and wait for the normal update. pip-audit's
+      # own exit code (1 on any advisory) is set aside; without the report, the filter fails.
+      - name: Fail only on high, critical or unknown severity
+        run: uv run --no-project scripts/audit_severity.py audit.json

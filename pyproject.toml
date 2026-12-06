@@ -133,6 +133,8 @@ ignore = ["D212", "D205"]
 # Our own hooks and demo script run fixed commands (`git`, the venv's tools, this interpreter).
 ".claude/hooks/*.py" = ["S603", "S607"]
 "docs/demo/*.py" = ["S603"]
+# The audit filter opens a fixed https URL (the OSV API); only the escaped identifier varies.
+"scripts/audit_severity.py" = ["S310"]
 # Pytest: `assert` is the idiom, the secrets are invented, the subprocesses run this interpreter or
 # `git` on fixtures, and the XML parsed is the repository's own synthetic reports.
 # Test functions and classes are named for what they check; only the module docstring (D100) is
@@ -140,7 +142,8 @@ ignore = ["D212", "D205"]
 "tests/**/*.py" = ["S101", "S105", "S106", "S314", "S603", "D101", "D102", "D103", "D104", "D105", "D106", "D107"]
 
 [tool.ruff.lint.isort]
-known-first-party = ["mailvigil"]
+# `audit_severity` is a script, imported by its tests from `scripts/` (see `pythonpath` below).
+known-first-party = ["mailvigil", "audit_severity"]
 
 [tool.ruff.lint.pydocstyle]
 # Google sections (`Args:`, `Returns:`, `Raises:`), as in the docstrings.
@@ -160,7 +163,7 @@ warn_unreachable = true
 # tests reports about a hundred errors (helpers that build frozen dataclasses from `**fields`, spies
 # that replace methods), none of them a bug the suite would miss. The `# type: ignore[...]` comments
 # in the tests are therefore for the editor's checker (Pylance), not for mypy; keep them as they are.
-files = ["src"]
+files = ["src", "scripts"]
 
 # --- Coverage (pytest-cov) -------------------------------------------------
 # Not part of the default `pytest` run: `uv run pytest --cov` measures it.
@@ -183,4 +186,6 @@ testpaths = ["tests"]
 # A warning is a failure: a socket or a file left open, a thread that died, a deprecation.
 filterwarnings = ["error"]
 # Lets tests import helpers from the repository root (tests/ is a plain directory, not installed).
-pythonpath = ["."]
+# The root, for `tests.*`; and `scripts/`, where the audit filter lives, imported by its test without
+# turning the folder into a package.
+pythonpath = [".", "scripts"]
