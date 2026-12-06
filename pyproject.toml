@@ -133,8 +133,6 @@ ignore = ["D212", "D205"]
 # Our own hooks and demo script run fixed commands (`git`, the venv's tools, this interpreter).
 ".claude/hooks/*.py" = ["S603", "S607"]
 "docs/demo/*.py" = ["S603"]
-# The audit filter opens a fixed https URL (the OSV API); only the escaped identifier varies.
-"scripts/audit_severity.py" = ["S310"]
 # Pytest: `assert` is the idiom, the secrets are invented, the subprocesses run this interpreter or
 # `git` on fixtures, and the XML parsed is the repository's own synthetic reports.
 # Test functions and classes are named for what they check; only the module docstring (D100) is

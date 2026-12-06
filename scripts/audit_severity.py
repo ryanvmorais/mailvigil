@@ -149,7 +149,7 @@ def query_osv(ident: str) -> dict[str, Any] | None:
     url = OSV_URL.format(urllib.parse.quote(ident, safe=""))
     try:
         # The URL is fixed to https; only the identifier comes from the report, and it is escaped.
-        with urllib.request.urlopen(url, timeout=TIMEOUT) as response:
+        with urllib.request.urlopen(url, timeout=TIMEOUT) as response:  # noqa: S310
             record: dict[str, Any] = json.load(response)
     except urllib.error.HTTPError as error:
         # The error carries the open response; closing it keeps the connection from waiting on the
