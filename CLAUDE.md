@@ -79,7 +79,8 @@ src/mailvigil/   # the package
 tests/           # pytest, one file per module; fixtures are synthetic (conftest.py and helpers)
 specs/           # spec-driven development: requirements → design → tasks per feature
 docs/            # stack.md, json-schema.md, stability.md, referencia/, demo/, images/
-scripts/         # benchmark_ingest.py (times the reading of synthetic reports; not a test) and audit_severity.py (the pip-audit severity filter)
+scripts/         # benchmark_ingest.py: times the reading of synthetic reports (not a test);
+                 #   audit_severity.py: the severity filter of the pip-audit report
 .githooks/       # versioned pre-commit hook (core.hooksPath)
 .claude/         # Claude Code hooks: format on edit, validate at turn end, guard uv.lock
 .github/         # CI, CodeQL, dependency review, weekly pip-audit, release, Dependabot, templates
@@ -143,11 +144,11 @@ Each line is the short form of a section of [docs/referencia/invariants.md](docs
 - **CI minutes:** free, because the repository is public. CI runs on pull requests, on pushes to
   `main` and by hand; CodeQL (as a workflow, not the default setup) on `main`, PRs and weekly;
   dependency review on PRs. Review the triggers if the repository ever goes private again.
-- **Weekly `pip-audit.yml`** audits `uv.lock` every Monday 09:00 (São Paulo), and the CI `security` job
-  runs the same audit on every PR. Both pass pip-audit's report through `scripts/audit_severity.py`
-  (it looks the severity up in OSV), which fails only on high, critical or unknown severity; low and
-  moderate go to the log and wait for the normal update. A red run means such a CVE in the lock:
-  update the locked version of the affected dependency.
+- **Weekly `pip-audit.yml`** audits `uv.lock` every Monday 09:00 (São Paulo), and the CI
+  `security` job runs the same audit on every PR. Both pass pip-audit's report through
+  `scripts/audit_severity.py` (it looks the severity up in OSV), which fails only on high, critical
+  or unknown severity; low and moderate go to the log and wait for the normal update. A red run
+  means such a CVE in the lock: update the locked version of the affected dependency.
 
 ## Spec-driven workflow
 
