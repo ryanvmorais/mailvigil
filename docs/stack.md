@@ -451,7 +451,8 @@ cannot be moved after publication but a tag can.
 
 Dependabot opens weekly PRs for `uv` and `github-actions` (7-day cooldown, minor and patch
 grouped). A separate weekly workflow runs `pip-audit` over `uv.lock`, because Dependabot does not
-always open a fix and the CI audit only runs on pull requests.
+always open a fix and the CI audit only runs on pull requests. In both audits the report goes
+through `scripts/audit_severity.py`, which fails only on high, critical or unknown severity.
 
 **Why this:** the package has no runtime dependency, so this guards the dev tooling and the CI.
 `pip-audit` runs with `uvx`, so the project does not depend on it.
