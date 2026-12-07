@@ -555,7 +555,7 @@ git config core.hooksPath .githooks
 uv run ruff check .
 
 # Confira a formatação
-uv run black --check .
+uv run ruff format --check .
 
 # Confira os tipos (strict)
 uv run mypy

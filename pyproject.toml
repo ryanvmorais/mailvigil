@@ -4,7 +4,7 @@
 #   [project]                        metadata (no runtime dependencies, by design)
 #   [dependency-groups] dev          lint / type / test tooling (installed by default)
 #   [tool.uv]                        release cooldown for resolution
-#   [tool.*]                         config for ruff, black, mypy, coverage, pytest
+#   [tool.*]                         config for ruff (lint, format), mypy, coverage, pytest
 #
 # Exact versions of the whole graph are pinned in uv.lock (`uv lock`); the lines
 # below are lower-bound floors only.
@@ -63,7 +63,6 @@ Issues = "https://github.com/ryanvmorais/mailvigil/issues"
 
 [dependency-groups]
 dev = [
-    "black>=26.10.1",
     "hypothesis>=6.170.15",
     "mypy>=2.4.1",
     "pytest>=9.2.0",
@@ -147,10 +146,10 @@ known-first-party = ["mailvigil", "audit_severity"]
 # Google sections (`Args:`, `Returns:`, `Raises:`), as in the docstrings.
 convention = "google"
 
-# --- Format (black) ---------------------------------------------------------
-[tool.black]
-line-length = 100
-target-version = ["py312"]
+# --- Format (ruff format: the same line length and target as the lint) -------
+[tool.ruff.format]
+# Markdown stays as written: the code blocks in specs/ are reading sketches.
+exclude = ["*.md"]
 
 # --- Types (mypy, strict) --------------------------------------------------
 [tool.mypy]

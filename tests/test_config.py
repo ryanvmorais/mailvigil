@@ -440,7 +440,7 @@ _REFUSALS: list[tuple[str | bytes, str]] = [
     ),
     (
         f'{_VALID}[fetch]\nuser = "a b"\n',
-        "invalid_fetch_value [fetch.user]: " "the value must have 1 to 253 characters and no space",
+        "invalid_fetch_value [fetch.user]: the value must have 1 to 253 characters and no space",
     ),
     (
         f'{_VALID}[fetch]\nfolder = ""\n',

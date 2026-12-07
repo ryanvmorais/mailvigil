@@ -351,31 +351,25 @@ never a traceback.
 
 ### Ruff
 
-The linter, and the import sorter (it replaces flake8 and isort). Rules `E F I UP B SIM C4 RUF S D`
-(`S` is the security family, from flake8-bandit; `D` is pydocstyle with the Google convention, so the
-form of a docstring is part of the gate), line length 100, `target-version = "py312"`.
+The linter, the import sorter (it replaces flake8 and isort) and the code formatter (`ruff format`,
+black-compatible; this project sets only the line length and target version, so formatting is
+never a review topic). Rules `E F I UP B SIM C4 RUF S D` (`S` is the security family, from
+flake8-bandit; `D` is pydocstyle with the Google convention, so the form of a docstring is part of
+the gate), line length 100, `target-version = "py312"`.
 
 **Why this:** against flake8 plus a pile of plugins, one fast tool configured in `pyproject.toml`.
 Targeting `py312` makes the lint reject syntax newer than the floor, so it fails on your machine
-instead of a user's.
+instead of a user's. The formatter lives in the same tool: one dependency and one config in
+`pyproject.toml` instead of a second tool to pin and keep in step, and a faster hook and CI step.
+Markdown is excluded from the formatter (`exclude = ["*.md"]`), because it would otherwise rewrite
+the Python code blocks in `specs/`, which are reading sketches, not code.
 
-**Learn:** `ruff check --fix`, `select` / `ignore` in `[tool.ruff.lint]`, reading a rule with
-`ruff rule <code>`.
+**Learn:** `ruff check --fix` and `ruff format` (the hook runs both; the gate runs
+`ruff format --check .`), `select` / `ignore` in `[tool.ruff.lint]`, reading a rule with
+`ruff rule <code>`, and the "magic trailing comma".
 
-**Docs:** [docs.astral.sh/ruff](https://docs.astral.sh/ruff/)
-
-### Black
-
-The code formatter. No options beyond line length and target version, so formatting is never a
-review topic.
-
-**Why this:** against Ruff's own formatter, black is the long-established default, and the
-hooks run `ruff check --fix` then `black`.
-
-**Learn:** `black --check .` (what the gate runs) and `black .` (what the hook runs), and the
-"magic trailing comma".
-
-**Docs:** [black.readthedocs.io](https://black.readthedocs.io/)
+**Docs:** [docs.astral.sh/ruff](https://docs.astral.sh/ruff/) and
+[the formatter](https://docs.astral.sh/ruff/formatter/)
 
 ### mypy (strict)
 
