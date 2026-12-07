@@ -202,8 +202,7 @@ def test_extension_element_in_a_foreign_namespace_is_set_apart() -> None:
 def test_attributes_are_kept_and_their_names_translated_like_elements() -> None:
     """An attribute in the dmarc-2.0 namespace loses it; one in another namespace keeps the URI."""
     document = (
-        f'<feedback xmlns:d="{_NAMESPACE_9990}" xmlns:x="urn:example:ext"'
-        ' d:a="1" x:b="2" c="3"/>'
+        f'<feedback xmlns:d="{_NAMESPACE_9990}" xmlns:x="urn:example:ext" d:a="1" x:b="2" c="3"/>'
     ).encode()
 
     assert parse_xml(document).attrib == {"a": "1", "{urn:example:ext}b": "2", "c": "3"}
