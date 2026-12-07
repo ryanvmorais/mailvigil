@@ -352,10 +352,10 @@ never a traceback.
 ### Ruff
 
 The linter, the import sorter (it replaces flake8 and isort) and the code formatter (`ruff format`,
-black-compatible; no options beyond the line length and target version, so formatting is never a
-review topic). Rules `E F I UP B SIM C4 RUF S D` (`S` is the security family, from flake8-bandit;
-`D` is pydocstyle with the Google convention, so the form of a docstring is part of the gate), line
-length 100, `target-version = "py312"`.
+black-compatible; this project sets only the line length and target version, so formatting is
+never a review topic). Rules `E F I UP B SIM C4 RUF S D` (`S` is the security family, from
+flake8-bandit; `D` is pydocstyle with the Google convention, so the form of a docstring is part of
+the gate), line length 100, `target-version = "py312"`.
 
 **Why this:** against flake8 plus a pile of plugins, one fast tool configured in `pyproject.toml`.
 Targeting `py312` makes the lint reject syntax newer than the floor, so it fails on your machine
