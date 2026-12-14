@@ -15,6 +15,7 @@ first release and contains `v0.1` to `v0.9`, `v0.10` (several domains) arrived i
 ### Changed
 
 - The README title shows the logo in white on a blue square, the colour of the MailVigil site.
+- The README links to the English page of DMARC Fácil instead of the Portuguese one.
 - **The HTML page uses one scale of five text sizes** (12, 14, 16, 18 and 34 px), with a body
   text of 16 px instead of 15. The titles and paragraphs no longer end on one word alone on their
   line.
