@@ -44,7 +44,8 @@ _NAME_ALLOWED = frozenset({"LICENSE", "pyproject.toml", _THIS_FILE})
 _PERSONAL_SKILLS = re.compile(
     r"(?<![\w/.~-])/(?:idioma|spec|estilo-arquivos|fechar-sessao|revisar-dependabot|"
     r"nova-interface|stack|novo-projeto|preparar-release|qualidade|qualidade-python|"
-    r"limpar-branches|enxugar-memoria|auditoria-[a-z]+|atualizar-[a-z]+)(?![\w/.-])"
+    r"limpar-branches|retrospectiva|auditoria-[a-z]+|atualizar-[a-z]+|enxugar-[a-z]+)"
+    r"(?![\w/.-])"
 )
 
 # Paths of one machine, and links that only one assistant session can open: a page published from
@@ -168,6 +169,8 @@ def test_no_versioned_file_holds_a_machine_path_or_a_session_link() -> None:
         "run /fechar-sessao at the end",
         "see /auditoria-interface",
         "then /atualizar-docs",
+        "run /enxugar-skill",
+        "after /retrospectiva",
         "the /spec flow",
         "(/qualidade)",
     ],
